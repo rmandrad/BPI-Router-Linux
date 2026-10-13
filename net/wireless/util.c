@@ -1055,12 +1055,15 @@ void ieee80211_amsdu_to_8023s(struct sk_buff *skb, struct sk_buff_head *list,
 EXPORT_SYMBOL(ieee80211_amsdu_to_8023s);
 
 /* Given a data frame determine the 802.1p/1d tag to use. */
-unsigned int cfg80211_classify8021d(struct sk_buff *skb,
-				    struct cfg80211_qos_map *qos_map)
+unsigned int cfg80211_classify8021d_dscp(struct sk_buff *skb,
+					 struct cfg80211_qos_map *qos_map,
+					 int *dscp)
 {
-	unsigned int dscp;
+	unsigned int dsfield;
 	unsigned char vlan_priority;
 	unsigned int ret;
+
+	*dscp = -1;
 
 	/* skb->priority values from 256->263 are magic values to
 	 * directly indicate a specific 802.1d priority.  This is used
@@ -1091,7 +1094,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 		if (!iph)
 			return 0;
 
-		dscp = ipv4_get_dsfield(iph) & 0xfc;
+		dsfield = ipv4_get_dsfield(iph) & 0xfc;
 		break;
 	}
 	case htons(ETH_P_IPV6): {
@@ -1103,7 +1106,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 		if (!ip6h)
 			return 0;
 
-		dscp = ipv6_get_dsfield(ip6h) & 0xfc;
+		dsfield = ipv6_get_dsfield(ip6h) & 0xfc;
 		break;
 	}
 	case htons(ETH_P_MPLS_UC):
@@ -1126,19 +1129,31 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 		return 0;
 	}
 
+	*dscp = dsfield >> 2;
+	ret = cfg80211_dscp_to_up(*dscp, qos_map);
+out:
+	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
+}
+EXPORT_SYMBOL(cfg80211_classify8021d_dscp);
+
+unsigned int cfg80211_dscp_to_up(unsigned int dscp,
+				 const struct cfg80211_qos_map *qos_map)
+{
+	unsigned int ret;
+
 	if (qos_map) {
-		unsigned int i, tmp_dscp = dscp >> 2;
+		unsigned int i;
 
 		for (i = 0; i < qos_map->num_des; i++) {
-			if (tmp_dscp == qos_map->dscp_exception[i].dscp) {
+			if (dscp == qos_map->dscp_exception[i].dscp) {
 				ret = qos_map->dscp_exception[i].up;
 				goto out;
 			}
 		}
 
 		for (i = 0; i < 8; i++) {
-			if (tmp_dscp >= qos_map->up[i].low &&
-			    tmp_dscp <= qos_map->up[i].high) {
+			if (dscp >= qos_map->up[i].low &&
+			    dscp <= qos_map->up[i].high) {
 				ret = i;
 				goto out;
 			}
@@ -1149,7 +1164,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 	 * Most Significant Bits (MSBs) of the DSCP are used as the
 	 * corresponding L2 markings.
 	 */
-	ret = dscp >> 5;
+	ret = dscp >> 3;
 
 	/* Handle specific DSCP values for which the default mapping (as
 	 * described above) doesn't adhere to the intended usage of the DSCP
@@ -1162,7 +1177,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 	 * - Real-Time Interactive: CS4
 	 * - Signaling: CS5
 	 */
-	switch (dscp >> 2) {
+	switch (dscp) {
 	case 10:
 	case 12:
 	case 14:
@@ -1207,7 +1222,7 @@ unsigned int cfg80211_classify8021d(struct sk_buff *skb,
 out:
 	return array_index_nospec(ret, IEEE80211_NUM_TIDS);
 }
-EXPORT_SYMBOL(cfg80211_classify8021d);
+EXPORT_SYMBOL(cfg80211_dscp_to_up);
 
 const struct element *ieee80211_bss_get_elem(struct cfg80211_bss *bss, u8 id)
 {

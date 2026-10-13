@@ -7875,13 +7875,42 @@ bool ieee80211_get_8023_tunnel_proto(const void *hdr, __be16 *proto);
 int ieee80211_strip_8023_mesh_hdr(struct sk_buff *skb);
 
 /**
+ * cfg80211_classify8021d_dscp - determine the 802.1p/1d tag and the DSCP
+ * @skb: the data frame
+ * @qos_map: Interworking QoS mapping or %NULL if not in use
+ * @dscp: receives the DSCP that the classification read, 0 to 63, or -1
+ *	if it read none
+ *
+ * Like cfg80211_classify8021d(), for a caller that also needs the DSCP.
+ *
+ * Return: The 802.1p/1d tag.
+ */
+unsigned int cfg80211_classify8021d_dscp(struct sk_buff *skb,
+					 struct cfg80211_qos_map *qos_map,
+					 int *dscp);
+
+/**
  * cfg80211_classify8021d - determine the 802.1p/1d tag for a data frame
  * @skb: the data frame
  * @qos_map: Interworking QoS mapping or %NULL if not in use
  * Return: The 802.1p/1d tag.
  */
-unsigned int cfg80211_classify8021d(struct sk_buff *skb,
-				    struct cfg80211_qos_map *qos_map);
+static inline unsigned int
+cfg80211_classify8021d(struct sk_buff *skb, struct cfg80211_qos_map *qos_map)
+{
+	int dscp;
+
+	return cfg80211_classify8021d_dscp(skb, qos_map, &dscp);
+}
+
+/**
+ * cfg80211_dscp_to_up - map a DSCP to a user priority
+ * @dscp: the DSCP, 0 to 63
+ * @qos_map: Interworking QoS mapping or %NULL for the RFC 8325 default
+ * Return: The user priority.
+ */
+unsigned int cfg80211_dscp_to_up(unsigned int dscp,
+				 const struct cfg80211_qos_map *qos_map);
 
 /**
  * cfg80211_find_elem_match - match information element and byte array in data
