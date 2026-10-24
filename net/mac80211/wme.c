@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/if_arp.h>
 #include <linux/types.h>
+#include <net/dsfield.h>
 #include <net/ip.h>
 #include <net/pkt_sched.h>
 
@@ -144,12 +145,56 @@ u16 ieee80211_select_queue_80211(struct ieee80211_sub_if_data *sdata,
 	return ieee80211_downgrade_queue(sdata, NULL, skb);
 }
 
+/*
+ * Read the type from the frame, since skb->protocol is ETH_P_802_3 for a
+ * frame forwarded between two stations. As for cfg80211_classify8021d(),
+ * a frame with a VLAN tag in its payload has no DSCP.
+ */
+static int ieee80211_tx_dscp(struct sk_buff *skb)
+{
+	const struct ethhdr *eth = (void *)skb->data;
+
+	switch (eth->h_proto) {
+	case htons(ETH_P_IP): {
+		struct iphdr iph_buf, *iph;
+
+		iph = skb_header_pointer(skb, ETH_HLEN, sizeof(*iph), &iph_buf);
+		return iph ? ipv4_get_dsfield(iph) >> 2 : -1;
+	}
+	case htons(ETH_P_IPV6): {
+		struct ipv6hdr ip6h_buf, *ip6h;
+
+		ip6h = skb_header_pointer(skb, ETH_HLEN, sizeof(*ip6h),
+					  &ip6h_buf);
+		return ip6h ? ipv6_get_dsfield(ip6h) >> 2 : -1;
+	}
+	default:
+		return -1;
+	}
+}
+
+/* @dscp is the DSCP that the classification read, negative if it read none */
+static bool ieee80211_prio_follows_dscp(struct sk_buff *skb, int dscp)
+{
+	unsigned int up = 0;
+
+	if (dscp < 0)
+		dscp = ieee80211_tx_dscp(skb);
+	if (dscp >= 0)
+		up = cfg80211_dscp_to_up(dscp, NULL);
+
+	return skb->priority == up;
+}
+
 u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
-			   struct sta_info *sta, struct sk_buff *skb)
+			   struct sta_info *sta, struct sk_buff *skb,
+			   u32 *ctrl_flags)
 {
 	const struct ethhdr *eth = (void *)skb->data;
 	struct mac80211_qos_map *qos_map;
+	int dscp = -1, cls_dscp;
 	bool qos;
+	u16 ac;
 
 	/* Ensure hash is set prior to potential SW encryption */
 	skb_get_hash(skb);
@@ -166,6 +211,8 @@ u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
 
 	if (!qos) {
 		skb->priority = 0; /* required for correct WPA/11i MIC */
+		if (ctrl_flags && !ieee80211_prio_follows_dscp(skb, dscp))
+			*ctrl_flags |= IEEE80211_TX_CTRL_EXPLICIT_UP;
 		return IEEE80211_AC_BE;
 	}
 
@@ -177,11 +224,18 @@ u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
 	/* use the data classifier to determine what 802.1d tag the
 	 * data frame has */
 	qos_map = rcu_dereference(sdata->qos_map);
-	skb->priority = cfg80211_classify8021d(skb, qos_map ?
-					       &qos_map->qos_map : NULL);
+	skb->priority = cfg80211_classify8021d_dscp(skb, qos_map ?
+						    &qos_map->qos_map : NULL,
+						    &cls_dscp);
+	if (cls_dscp >= 0)
+		dscp = cls_dscp;
 
  downgrade:
-	return ieee80211_downgrade_queue(sdata, sta, skb);
+	ac = ieee80211_downgrade_queue(sdata, sta, skb);
+	if (ctrl_flags && !ieee80211_prio_follows_dscp(skb, dscp))
+		*ctrl_flags |= IEEE80211_TX_CTRL_EXPLICIT_UP;
+
+	return ac;
 }
 
 /**
