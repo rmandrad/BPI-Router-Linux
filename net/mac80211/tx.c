@@ -4817,6 +4817,7 @@ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
 	struct tid_ampdu_tx *tid_tx = NULL;
 	struct sk_buff *seg, *next;
 	unsigned int skbs = 0, len = 0;
+	u32 priority = skb->priority;
 	u32 ctrl_flags = 0;
 	u16 queue;
 	u8 tid;
@@ -4836,7 +4837,11 @@ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
 		tid_tx = rcu_dereference(sta->ampdu_mlme.tid_tx[tid]);
 	if (tid_tx) {
 		if (!test_bit(HT_AGG_STATE_OPERATIONAL, &tid_tx->state)) {
-			/* fall back to non-offload slow path */
+			/*
+			 * fall back to non-offload slow path, which classifies
+			 * the frame again
+			 */
+			skb->priority = priority;
 			__ieee80211_subif_start_xmit(skb, dev, 0,
 						     IEEE80211_TX_CTRL_MLO_LINK_UNSPEC);
 			return;
