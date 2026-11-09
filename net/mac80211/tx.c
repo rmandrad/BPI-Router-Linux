@@ -4180,7 +4180,8 @@ static inline s32 ieee80211_sta_deficit(struct sta_info *sta, u8 ac)
 {
 	struct airtime_info *air_info = &sta->airtime[ac];
 
-	return air_info->deficit - atomic_read(&air_info->aql_tx_pending);
+	return air_info->deficit - atomic_read(&air_info->aql_tx_pending) -
+	       atomic_read(&air_info->aql_tx_completed);
 }
 
 static void

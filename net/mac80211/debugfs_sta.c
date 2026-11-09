@@ -245,7 +245,7 @@ static ssize_t sta_aql_read(struct file *file, char __user *userbuf,
 	struct ieee80211_local *local = sta->sdata->local;
 	size_t bufsz = 400;
 	char *buf = kzalloc(bufsz, GFP_KERNEL), *p = buf;
-	u32 q_depth[IEEE80211_NUM_ACS];
+	u32 q_depth[IEEE80211_NUM_ACS], q_completed[IEEE80211_NUM_ACS];
 	u32 q_limit_l[IEEE80211_NUM_ACS], q_limit_h[IEEE80211_NUM_ACS];
 	ssize_t rv;
 	int ac;
@@ -259,14 +259,18 @@ static ssize_t sta_aql_read(struct file *file, char __user *userbuf,
 		q_limit_h[ac] = sta->airtime[ac].aql_limit_high;
 		spin_unlock_bh(&local->active_txq_lock[ac]);
 		q_depth[ac] = atomic_read(&sta->airtime[ac].aql_tx_pending);
+		q_completed[ac] = atomic_read(&sta->airtime[ac].aql_tx_completed);
 	}
 
 	p += scnprintf(p, bufsz + buf - p,
 		"Q depth: VO: %u us VI: %u us BE: %u us BK: %u us\n"
-		"Q limit[low/high]: VO: %u/%u VI: %u/%u BE: %u/%u BK: %u/%u\n",
+		"Q limit[low/high]: VO: %u/%u VI: %u/%u BE: %u/%u BK: %u/%u\n"
+		"AQL completed: VO: %u us VI: %u us BE: %u us BK: %u us\n",
 		q_depth[0], q_depth[1], q_depth[2], q_depth[3],
 		q_limit_l[0], q_limit_h[0], q_limit_l[1], q_limit_h[1],
-		q_limit_l[2], q_limit_h[2], q_limit_l[3], q_limit_h[3]);
+		q_limit_l[2], q_limit_h[2], q_limit_l[3], q_limit_h[3],
+		q_completed[0], q_completed[1], q_completed[2],
+		q_completed[3]);
 
 	rv = simple_read_from_buffer(userbuf, count, ppos, buf, p - buf);
 	kfree(buf);

@@ -141,6 +141,7 @@ struct airtime_info {
 	unsigned long last_active;
 	s32 deficit;
 	atomic_t aql_tx_pending; /* Estimated airtime for frames pending */
+	atomic_t aql_tx_completed; /* Estimated airtime of completed frames */
 	u32 aql_limit_low;
 	u32 aql_limit_high;
 };
