@@ -2680,6 +2680,7 @@ static void
 mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
 {
 	struct mt76_vif_link *mlink = (struct mt76_vif_link *)vif->drv_priv;
+	struct mt7996_vif *priv = (struct mt7996_vif *)vif->drv_priv;
 	struct mt76_vif_data *mvif = mlink->mvif;
 	struct mt7996_dev *dev = data;
 	int i;
@@ -2696,6 +2697,9 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
 	}
 	mvif->valid_links = 0;
 	rcu_read_unlock();
+
+	priv->deflink.bmc_sta_added = false;
+	eth_zero_addr(priv->deflink.bmc_bssid);
 }
 
 static void
