@@ -1094,6 +1094,7 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	bool wake = false;
 	__le32 *ptr = (__le32 *)txwi_ptr;
 	u8 *txwi = (u8 *)txwi_ptr;
+	bool fixed_link;
 	u8 link_id;
 
 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
@@ -1106,17 +1107,21 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	if (!wcid)
 		wcid = &dev->mt76.global_wcid;
 
-	if (sta && (is_8023 || ieee80211_is_data_qos(hdr->frame_control)) && sta->mlo &&
+	/* mac80211 does not set the MLO link of an 802.3 frame */
+	if (is_8023)
+		link_id = IEEE80211_LINK_UNSPECIFIED;
+	else
+		link_id = u32_get_bits(info->control.flags,
+				       IEEE80211_TX_CTRL_MLO_LINK);
+
+	fixed_link = link_id != IEEE80211_LINK_UNSPECIFIED && sta && sta->mlo;
+
+	if ((is_8023 || ieee80211_is_data_qos(hdr->frame_control)) && sta && sta->mlo &&
+	    link_id == IEEE80211_LINK_UNSPECIFIED &&
 	    likely(tx_info->skb->protocol != cpu_to_be16(ETH_P_PAE))) {
 		u8 tid = tx_info->skb->priority & IEEE80211_QOS_CTL_TID_MASK;
 
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
-	} else if (is_8023) {
-		/* mac80211 does not set the MLO link of an 802.3 frame */
-		link_id = IEEE80211_LINK_UNSPECIFIED;
-	} else {
-		link_id = u32_get_bits(info->control.flags,
-				       IEEE80211_TX_CTRL_MLO_LINK);
 	}
 
 	/* non-MLD frames are LINK_UNSPECIFIED; use the wcid's own link */
@@ -1191,6 +1196,9 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	if (!is_8023 || pid >= MT_PACKET_ID_FIRST)
 		mt7996_mac_write_txwi(dev, txwi_ptr, tx_info->skb, wcid, key,
 				      pid, qid, 0, link_id);
+
+	if (fixed_link)
+		ptr[5] |= cpu_to_le32(MT_TXD5_FL);
 
 	/* MT7996 and MT7992 require driver to provide the MAC TXP for AddBA
 	 * req
