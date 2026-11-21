@@ -1054,7 +1054,10 @@ enum {
 					 4 + MT_TXD_SIZE +			\
 					 sizeof(struct bss_bcn_cntdwn_tlv) * 2 +	\
 					 sizeof(struct bss_bcn_mbss_tlv))
-#define MT7996_MAX_BSS_OFFLOAD_SIZE	2048
+/* WA drops a command whose UNI header length, 16 octets of the header and
+ * this part, is above 2016
+ */
+#define MT7996_MAX_BSS_OFFLOAD_SIZE	2000
 #define MT7996_MAX_BEACON_SIZE		(MT7996_MAX_BSS_OFFLOAD_SIZE - \
 					 MT7996_BEACON_UPDATE_SIZE)
 #define MT7996_MAX_INBAND_FRAME_SIZE	1520
