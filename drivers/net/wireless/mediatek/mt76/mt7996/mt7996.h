@@ -328,6 +328,7 @@ struct mt7996_vif_link {
 	u8 bmc_bssid[ETH_ALEN];
 	bool bmc_sta_added;
 	bool csa_bcn_uploaded;
+	bool bcn_enabled;
 };
 
 struct mt7996_vif_link_info {
@@ -436,6 +437,10 @@ struct mt7996_phy {
 	u8 slottime;
 
 	u16 beacon_rate;
+	/* the firmware holds one in-band discovery frame per band, under
+	 * mt76_dev.mutex
+	 */
+	struct mt7996_vif_link *inband_discov_link;
 
 	u32 rx_ampdu_ts;
 	u32 ampdu_ref;
@@ -868,7 +873,7 @@ int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_bss_conf *link_conf, bool enabled);
 int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
 				    struct ieee80211_bss_conf *link_conf,
-				    struct mt7996_vif_link *link, u32 changed);
+				    struct mt7996_vif_link *link);
 int mt7996_mcu_add_obss_spr(struct mt7996_phy *phy,
 			    struct mt7996_vif_link *link,
 			    struct ieee80211_he_obss_pd *he_obss_pd);

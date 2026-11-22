@@ -370,6 +370,9 @@ static void mt7996_vif_link_teardown(struct mt7996_phy *phy,
 	if (!link_conf)
 		link_conf = &vif->bss_conf;
 
+	if (phy->inband_discov_link == link)
+		phy->inband_discov_link = NULL;
+
 	mt7996_vif_link_bmc_remove(dev, link_conf, link);
 	mt7996_mcu_add_bss_info(phy, vif, link_conf, mlink, msta_link, false);
 	mt7996_mcu_add_dev_info(phy, vif, link_conf, mlink, false);
@@ -494,6 +497,7 @@ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 	link->mld_idx = mld_idx;
 	link->bmc_sta_added = false;
 	link->csa_bcn_uploaded = false;
+	link->bcn_enabled = false;
 	eth_zero_addr(link->bmc_bssid);
 	mlink->omac_idx = idx;
 	mlink->band_idx = band_idx;
@@ -1316,7 +1320,7 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	if (changed & (BSS_CHANGED_UNSOL_BCAST_PROBE_RESP |
 		       BSS_CHANGED_FILS_DISCOVERY))
-		mt7996_mcu_beacon_inband_discov(dev, info, link, changed);
+		mt7996_mcu_beacon_inband_discov(dev, info, link);
 
 	if (changed & BSS_CHANGED_MU_GROUPS)
 		mt7996_update_mu_group(hw, link, info);
