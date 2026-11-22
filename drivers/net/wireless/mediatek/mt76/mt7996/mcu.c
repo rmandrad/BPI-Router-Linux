@@ -2988,9 +2988,8 @@ int mt7996_mcu_set_vow_feature_ctrl(struct mt7996_phy *phy)
 				 sizeof(req), true);
 }
 
-static int
-mt7996_mcu_sta_init_vow(struct mt7996_dev *dev, struct mt76_vif_link *mvif,
-			struct mt76_wcid *wcid, u16 weight)
+int mt7996_mcu_sta_init_vow(struct mt7996_dev *dev, struct mt76_vif_link *mvif,
+			    struct mt76_wcid *wcid, u16 weight)
 {
 	int ret;
 
