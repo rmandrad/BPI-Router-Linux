@@ -2603,6 +2603,9 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
 	struct mt7996_dev *dev = data;
 	int i;
 
+	for (i = 0; i < ARRAY_SIZE(priv->link_info); i++)
+		mt76_cntdwn_reset(&priv->link_info[i].cntdwn);
+
 	rcu_read_lock();
 	for (i = 0; i < ARRAY_SIZE(mvif->link); i++) {
 

@@ -333,6 +333,8 @@ struct mt7996_vif_link {
 
 struct mt7996_vif_link_info {
 	struct ieee80211_tx_queue_params queue_params[IEEE80211_NUM_ACS];
+	/* kept across a full reset, which frees the links of an MLD */
+	struct mt76_cntdwn cntdwn;
 };
 
 struct mt7996_vif {
@@ -496,6 +498,8 @@ struct mt7996_dev {
 	struct work_struct rc_work;
 	struct work_struct dump_work;
 	struct work_struct reset_work;
+	struct work_struct cntdwn_work;
+	struct hrtimer cntdwn_timer;
 	wait_queue_head_t reset_wait;
 	struct {
 		u32 state;
@@ -946,6 +950,8 @@ int mt7996_mcu_set_dup_wtbl(struct mt7996_dev *dev);
 int mt7996_mcu_mld_reconf_stop_link(struct mt7996_dev *dev,
 				    struct ieee80211_vif *vif,
 				    u16 removed_links);
+void mt7996_mcu_beacon_cntdwn_work(struct work_struct *work);
+enum hrtimer_restart mt7996_mcu_beacon_cntdwn_timer(struct hrtimer *timer);
 int mt7996_mcu_mld_link_oper(struct mt7996_dev *dev,
 			     struct ieee80211_bss_conf *link_conf,
 			     struct mt7996_vif_link *link, bool add);

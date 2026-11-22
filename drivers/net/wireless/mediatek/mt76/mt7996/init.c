@@ -1345,6 +1345,8 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
 	cancel_work_sync(&dev->reset_work);
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
+	hrtimer_cancel(&dev->cntdwn_timer);
+	cancel_work_sync(&dev->cntdwn_work);
 	mt7996_tx_token_put(dev);
 	mt7996_dma_cleanup(dev);
 	if (mt7996_has_hwrro(dev) &&
@@ -1863,6 +1865,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
 	init_waitqueue_head(&dev->reset_wait);
 	INIT_WORK(&dev->reset_work, mt7996_mac_reset_work);
 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
+	INIT_WORK(&dev->cntdwn_work, mt7996_mcu_beacon_cntdwn_work);
+	hrtimer_setup(&dev->cntdwn_timer, mt7996_mcu_beacon_cntdwn_timer,
+		      CLOCK_BOOTTIME, HRTIMER_MODE_ABS_SOFT);
 	mutex_init(&dev->dump_mutex);
 	dev->vow_atf_en = true;
 
