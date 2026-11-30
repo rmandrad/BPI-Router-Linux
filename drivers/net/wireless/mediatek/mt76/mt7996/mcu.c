@@ -5491,7 +5491,7 @@ out:
 	return 0;
 }
 
-int mt7996_mcu_get_temperature(struct mt7996_phy *phy)
+int mt7996_mcu_get_temperature(struct mt7996_phy *phy, int *temp)
 {
 #define TEMPERATURE_QUERY 0
 #define GET_TEMPERATURE 0
@@ -5522,7 +5522,6 @@ int mt7996_mcu_get_temperature(struct mt7996_phy *phy)
 	} __packed * res;
 	struct sk_buff *skb;
 	int ret;
-	u32 temp;
 
 	ret = mt76_mcu_send_and_get_msg(&phy->dev->mt76,
 					MCU_WM_UNI_CMD(THERMAL) |
@@ -5536,10 +5535,10 @@ int mt7996_mcu_get_temperature(struct mt7996_phy *phy)
 	}
 
 	res = (void *)skb->data;
-	temp = le32_to_cpu(res->temperature);
+	*temp = (s32)le32_to_cpu(res->temperature);
 	dev_kfree_skb(skb);
 
-	return temp;
+	return 0;
 }
 
 int mt7996_mcu_set_thermal_throttling(struct mt7996_phy *phy, u8 state)
