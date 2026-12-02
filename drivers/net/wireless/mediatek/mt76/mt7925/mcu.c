@@ -13,6 +13,7 @@
 #define MT_STA_BFER			BIT(0)
 #define MT_STA_BFEE			BIT(1)
 #define MT7925_WOW_PATTERN_NEW_FW_DATE	"20260414153105"
+#define MT7925_COREDUMP_END_STR		"; coredump end"
 
 static bool mt7925_vif_is_nan(struct ieee80211_vif *vif)
 {
@@ -81,7 +82,8 @@ int mt7925_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 		if (mcu_cmd != event->cid)
 			ret = -EAGAIN;
 		else
-			ret = mt76_connac_mcu_status_err(le32_to_cpu(event->status));
+			ret = mt76_connac_mcu_status_err(mdev, cmd, seq,
+							 le32_to_cpu(event->status));
 	} else {
 		skb_pull(skb, sizeof(*rxd));
 	}
@@ -761,10 +763,19 @@ mt7925_mcu_uni_rx_unsolicited_event(struct mt792x_dev *dev,
 	case MCU_UNI_EVENT_RSSI_MONITOR:
 		mt7925_mcu_rssi_monitor_event(dev, skb);
 		break;
-	case MCU_UNI_EVENT_COREDUMP:
+	case MCU_UNI_EVENT_COREDUMP: {
+		size_t hdr_len = sizeof(struct mt7925_mcu_rxd) + 8;
+		bool end;
+
 		dev->fw_assert = true;
+		end = skb->len > hdr_len &&
+		      strnstr(skb->data + hdr_len, MT7925_COREDUMP_END_STR,
+			      skb->len - hdr_len);
 		mt76_connac_mcu_coredump_event(&dev->mt76, skb, &dev->coredump);
+		if (end)
+			dev->coredump.complete = true;
 		return;
+	}
 	case MCU_UNI_EVENT_NAN:
 		mt7925_nan_mcu_event(dev, skb);
 		break;
@@ -1238,37 +1249,13 @@ out:
 	return ret;
 }
 
-int mt7925_mcu_chip_config(struct mt792x_dev *dev, const char *cmd)
-{
-	u16 len = strlen(cmd) + 1;
-	struct {
-		u8 _rsv[4];
-		__le16 tag;
-		__le16 len;
-		struct mt76_connac_config config;
-	} __packed req = {
-		.tag = cpu_to_le16(UNI_CHIP_CONFIG_CHIP_CFG),
-		.len = cpu_to_le16(sizeof(req) - 4),
-		.config = {
-			.resp_type = 0,
-			.type = 0,
-			.data_size = cpu_to_le16(len),
-		},
-	};
-
-	memcpy(req.config.data, cmd, len);
-
-	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(CHIP_CONFIG),
-				 &req, sizeof(req), false);
-}
-
 int mt7925_mcu_set_deep_sleep(struct mt792x_dev *dev, bool enable)
 {
 	char cmd[16];
 
 	snprintf(cmd, sizeof(cmd), "KeepFullPwr %d", !enable);
 
-	return mt7925_mcu_chip_config(dev, cmd);
+	return mt792x_mcu_chip_config(dev, cmd);
 }
 EXPORT_SYMBOL_GPL(mt7925_mcu_set_deep_sleep);
 
@@ -1279,11 +1266,11 @@ int mt7925_mcu_set_thermal_protect(struct mt792x_dev *dev)
 
 	snprintf(cmd, sizeof(cmd), "ThermalProtGband %d %d %d %d %d %d %d %d %d %d",
 		 0, 100, 90, 80, 30, 1, 1, 115, 105, 5);
-	ret = mt7925_mcu_chip_config(dev, cmd);
+	ret = mt792x_mcu_chip_config(dev, cmd);
 
 	snprintf(cmd, sizeof(cmd), "ThermalProtAband %d %d %d %d %d %d %d %d %d %d",
 		 1, 100, 90, 80, 30, 1, 1, 115, 105, 5);
-	ret |= mt7925_mcu_chip_config(dev, cmd);
+	ret |= mt792x_mcu_chip_config(dev, cmd);
 
 	return ret;
 }
@@ -2227,24 +2214,28 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 {
 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct mt792x_sta *msta = (struct mt792x_sta *)sta->drv_priv;
+	struct mt792x_link_sta *mlink_pri = NULL;
+	struct mt792x_bss_conf *mconf_pri = NULL;
 	struct mt792x_dev *dev = mvif->phy->dev;
 	unsigned long valid = msta->valid_links;
-	struct mt792x_bss_conf *mconf_pri;
 	struct sta_rec_mld *mld;
 	unsigned int link_id;
 	struct tlv *tlv;
 	u8 max_links;
 	u8 cnt = 0;
 
-	/* Primary link always uses driver's deflink WCID. */
-	mconf_pri = (msta->deflink_id != IEEE80211_LINK_UNSPECIFIED) ?
-		    mt792x_vif_to_link(mvif, msta->deflink_id) : NULL;
+	if (msta->deflink_id != IEEE80211_LINK_UNSPECIFIED) {
+		mlink_pri = mt792x_sta_to_link(msta, msta->deflink_id);
+		mconf_pri = mt792x_vif_to_link(mvif, msta->deflink_id);
+	}
 
 	/* If caller is operating on deflink, reuse its mconf as primary. */
-	if (!mconf_pri && mlink == &msta->deflink)
+	if (!mlink_pri && mlink == &msta->deflink) {
+		mlink_pri = mlink;
 		mconf_pri = mconf;
+	}
 
-	if (!mconf_pri) {
+	if (!mlink_pri) {
 		dev_warn_ratelimited(dev->mt76.dev,
 				     "mt7925: MLD_TLV_LINK skip (no primary mconf) sta=%pM\n",
 			sta->addr);
@@ -2255,19 +2246,20 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 	mld = (struct sta_rec_mld *)tlv;
 	memcpy(mld->mac_addr, sta->addr, ETH_ALEN);
 
-	mld->primary_id = cpu_to_le16(msta->deflink.wcid.idx);
-	mld->wlan_id = cpu_to_le16(msta->deflink.wcid.idx);
+	mld->primary_id = cpu_to_le16(mlink_pri->wcid.idx);
+	mld->wlan_id = cpu_to_le16(mlink_pri->wcid.idx);
 
 	/* Always encode primary link first. */
-	mld->link[cnt].wlan_id = cpu_to_le16(msta->deflink.wcid.idx);
+	mld->link[cnt].wlan_id = cpu_to_le16(mlink_pri->wcid.idx);
 	mld->link[cnt++].bss_idx = mconf_pri->mt76.idx;
 
 	max_links = ARRAY_SIZE(mld->link);
 
 	/* A link being added is not set in msta->valid_links yet */
-	if (pending && pending != &msta->deflink)
+	if (pending && pending != mlink_pri)
 		valid |= BIT(pending->wcid.link_id);
 
+	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
 	for_each_set_bit(link_id, &valid, IEEE80211_MLD_MAX_NUM_LINKS) {
 		struct mt792x_link_sta *mlink_sec;
 		struct mt792x_bss_conf *mconf_sec;
@@ -2281,7 +2273,7 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		mlink_sec = mt792x_sta_to_link(msta, link_id);
 		if (!mlink_sec && pending && link_id == pending->wcid.link_id)
 			mlink_sec = pending;
-		if (!mlink_sec || mlink_sec == &msta->deflink)
+		if (!mlink_sec || mlink_sec == mlink_pri)
 			continue;
 
 		mconf_sec = rcu_dereference_protected(mvif->link_conf[link_id],
@@ -2289,8 +2281,10 @@ mt7925_mcu_sta_mld_tlv(struct sk_buff *skb,
 		if (!mconf_sec)
 			continue;
 
-		if (cnt == 1)
+		if (cnt == 1) {
 			mld->secondary_id = cpu_to_le16(mlink_sec->wcid.idx);
+			msta->seclink_id = link_id;
+		}
 
 		mld->link[cnt].wlan_id = cpu_to_le16(mlink_sec->wcid.idx);
 		mld->link[cnt++].bss_idx = mconf_sec->mt76.idx;
@@ -4117,7 +4111,8 @@ mt7925_mcu_rate_txpower_band(struct mt76_phy *phy,
 		112, 114, 116, 118, 120, 122, 124,
 		126, 128, 132, 134, 136, 138, 140,
 		142, 144, 149, 151, 153, 155, 157,
-		159, 161, 165, 167
+		159, 161, 163, 165, 167, 169, 173,
+		175, 177
 	};
 	static const u8 chan_list_6ghz[] = {
 		  1,   3,   5,   7,   9,  11,  13,
@@ -4176,7 +4171,7 @@ mt7925_mcu_rate_txpower_band(struct mt76_phy *phy,
 		int j, msg_len, num_ch;
 		struct sk_buff *skb;
 
-		num_ch = i == batch_size - 1 ? n_chan % batch_len : batch_len;
+		num_ch = min(batch_len, n_chan - idx);
 		msg_len = sizeof(*tx_power_tlv) + num_ch * sku_len;
 		skb = mt76_mcu_msg_alloc(dev, NULL, msg_len);
 		if (!skb) {

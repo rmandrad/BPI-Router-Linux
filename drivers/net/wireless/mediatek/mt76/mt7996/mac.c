@@ -64,6 +64,14 @@ bool mt7996_mac_wtbl_update(struct mt7996_dev *dev, int idx, u32 mask)
 			 0, 5000);
 }
 
+void mt7996_sta_link_airtime_clear(struct mt7996_dev *dev,
+				   struct mt7996_sta_link *msta_link)
+{
+	mt7996_mac_wtbl_update(dev, msta_link->wcid.idx,
+			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+	memset(msta_link->airtime_ac, 0, sizeof(msta_link->airtime_ac));
+}
+
 u32 mt7996_mac_wtbl_lmac_addr(struct mt7996_dev *dev, u16 wcid, u8 dw)
 {
 	mt76_wr(dev, MT_WTBLON_TOP_WDUCR,
@@ -135,12 +143,8 @@ static void mt7996_mac_sta_poll(struct mt7996_dev *dev)
 			addr += 8;
 		}
 
-		if (clear) {
-			mt7996_mac_wtbl_update(dev, idx,
-					       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
-			memset(msta_link->airtime_ac, 0,
-			       sizeof(msta_link->airtime_ac));
-		}
+		if (clear)
+			mt7996_sta_link_airtime_clear(dev, msta_link);
 
 		if (!wcid->sta)
 			continue;
@@ -477,6 +481,8 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
 		status->flag |= RX_FLAG_ONLY_MONITOR;
 
 	unicast = FIELD_GET(MT_RXD3_NORMAL_ADDR_TYPE, rxd3) == MT_RXD3_NORMAL_U2M;
+	status->group = !unicast;
+	status->key_id = FIELD_GET(MT_RXD1_NORMAL_KEY_ID, rxd1);
 	idx = FIELD_GET(MT_RXD1_NORMAL_WLAN_IDX, rxd1);
 	status->wcid = mt7996_rx_get_wcid(dev, idx, band_idx);
 
@@ -517,6 +523,9 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
 		status->flag |= RX_FLAG_IV_STRIPPED;
 		status->flag |= RX_FLAG_MMIC_STRIPPED | RX_FLAG_MIC_STRIPPED;
 	}
+
+	if (!unicast && !status->wcid && (status->flag & RX_FLAG_DECRYPTED))
+		status->wcid = mt76_rx_group_wcid(mt76_wcid_ptr(dev, idx));
 
 	remove_pad = FIELD_GET(MT_RXD2_NORMAL_HDR_OFFSET, rxd2);
 
@@ -2300,19 +2309,50 @@ void mt7996_mac_update_beacons(struct mt7996_phy *phy)
 }
 
 static void
-mt7996_update_beacons(struct mt7996_dev *dev)
+mt7996_update_band_beacons(struct mt7996_phy *phy, unsigned long skip)
+{
+	if (!test_bit(phy->mt76->band_idx, &skip))
+		mt7996_mac_update_beacons(phy);
+}
+
+static void
+mt7996_update_beacons(struct mt7996_dev *dev, unsigned long skip)
 {
 	struct mt76_phy *phy2, *phy3;
 
-	mt7996_mac_update_beacons(&dev->phy);
+	mt7996_update_band_beacons(&dev->phy, skip);
 
 	phy2 = dev->mt76.phys[MT_BAND1];
 	if (phy2)
-		mt7996_mac_update_beacons(phy2->priv);
+		mt7996_update_band_beacons(phy2->priv, skip);
 
 	phy3 = dev->mt76.phys[MT_BAND2];
 	if (phy3)
-		mt7996_mac_update_beacons(phy3->priv);
+		mt7996_update_band_beacons(phy3->priv, skip);
+}
+
+static bool
+mt7996_mac_reset_channel_restore(struct mt7996_phy *phy)
+{
+	bool bcn_stopped = phy->offchan_bcn_stopped;
+	bool offchannel = phy->fw_offchannel;
+	struct mt76_phy *mphy = phy->mt76;
+
+	if (!mphy->chanctx)
+		return false;
+
+	if (!offchannel &&
+	    (mt7996_get_rdd_idx(phy, false) < 0 ||
+	     mphy->dfs_state == mt76_phy_dfs_state(mphy)))
+		return false;
+
+	if (__mt76_set_channel(mphy, &mphy->main_chandef, false))
+		return false;
+
+	if (offchannel)
+		mt76_offchannel_notify(mphy, false);
+
+	return bcn_stopped;
 }
 
 void mt7996_tx_token_put(struct mt7996_dev *dev)
@@ -2462,6 +2502,8 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 	if (ret)
 		goto out;
 
+	mt7996_mcu_set_dup_wtbl(dev);
+
 	mt7996_for_each_phy(dev, phy) {
 		if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
 			continue;
@@ -2506,6 +2548,24 @@ mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
 
 	for (i = 0; i < ARRAY_SIZE(msta->link); i++)
 		mt7996_mac_sta_remove_link(dev, sta, i, true);
+}
+
+static void
+mt7996_mac_reset_sta_ps(struct mt7996_dev *dev)
+{
+	int i;
+
+	rcu_read_lock();
+	for (i = 0; i < ARRAY_SIZE(dev->mt76.wcid); i++) {
+		struct mt76_wcid *wcid = mt76_wcid_ptr(dev, i);
+
+		if (!wcid_to_sta(wcid) ||
+		    !test_bit(MT_WCID_FLAG_PS, &wcid->flags))
+			continue;
+
+		mt76_sta_ps_transition(&dev->mt76, wcid, false);
+	}
+	rcu_read_unlock();
 }
 
 static void
@@ -2561,9 +2621,13 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	if (i == 10)
 		dev_err(dev->mt76.dev, "chip full reset failed\n");
 
+	if (dev->rdd2_phy)
+		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
+
 	mt7996_for_each_phy(dev, phy) {
 		phy->omac_mask = 0;
 		phy->rxfilter |= MT_WF_RFCR_DROP_OTHER_UC;
+		phy->beacon_rate = -1;
 	}
 	dev->mld_idx_mask = 0;
 	dev->mld_remap_idx_mask = 0;
@@ -2584,7 +2648,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 
 		msta_link = container_of(flow, struct mt7996_sta_link,
 					 twt.flow[flow->id]);
-		msta_link->twt.flowid_mask &= ~BIT(flow->id);
+		WRITE_ONCE(msta_link->twt.flowid_mask,
+			   msta_link->twt.flowid_mask & ~BIT(flow->id));
 		list_del_init(&flow->list);
 	}
 	dev->twt.table_mask = 0;
@@ -2613,8 +2678,21 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	ieee80211_restart_hw(mt76_hw(dev));
 }
 
+/* MT76_MCU_RESET keeps every command from the firmware until the reload */
+void mt7996_mac_full_reset_queue(struct mt7996_dev *dev)
+{
+	lockdep_assert_held(&dev->mt76.lock);
+
+	set_bit(MT76_MCU_RESET, &dev->mphy.state);
+	dev->recovery.restart = true;
+	wake_up(&dev->mt76.mcu.wait);
+	queue_work(dev->mt76.wq, &dev->reset_work);
+	wake_up(&dev->reset_wait);
+}
+
 void mt7996_mac_reset_work(struct work_struct *work)
 {
+	unsigned long bcn_restored = 0;
 	struct ieee80211_hw *hw;
 	struct mt7996_dev *dev;
 	struct mt7996_phy *phy;
@@ -2703,6 +2781,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
 
 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
 	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+	mt7996_mac_reset_sta_ps(dev);
 
 	/* enable DMA Rx/Tx and interrupt */
 	mt7996_dma_start(dev, false, false);
@@ -2760,8 +2839,12 @@ void mt7996_mac_reset_work(struct work_struct *work)
 	napi_schedule(&dev->mt76.tx_napi);
 	local_bh_enable();
 
+	mt7996_for_each_phy(dev, phy)
+		if (mt7996_mac_reset_channel_restore(phy))
+			bcn_restored |= BIT(phy->mt76->band_idx);
+
 	ieee80211_wake_queues(hw);
-	mt7996_update_beacons(dev);
+	mt7996_update_beacons(dev, bcn_restored);
 
 	mutex_unlock(&dev->mt76.mutex);
 
@@ -2843,11 +2926,13 @@ skip_coredump:
 
 void mt7996_reset(struct mt7996_dev *dev)
 {
+	spin_lock_bh(&dev->mt76.lock);
+
 	if (!dev->recovery.hw_init_done)
-		return;
+		goto out;
 
 	if (dev->recovery.hw_full_reset)
-		return;
+		goto out;
 
 	/* wm/wa exception: do full recovery */
 	if (READ_ONCE(dev->recovery.state) & MT_MCU_CMD_WDT_MASK) {
@@ -2858,7 +2943,7 @@ void mt7996_reset(struct mt7996_dev *dev)
 
 		mt7996_irq_disable(dev, MT_INT_MCU_CMD);
 		queue_work(dev->mt76.wq, &dev->dump_work);
-		return;
+		goto out;
 	}
 
 	if (READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA) {
@@ -2868,6 +2953,8 @@ void mt7996_reset(struct mt7996_dev *dev)
 
 	queue_work(dev->mt76.wq, &dev->reset_work);
 	wake_up(&dev->reset_wait);
+out:
+	spin_unlock_bh(&dev->mt76.lock);
 }
 
 void mt7996_mac_update_stats(struct mt7996_phy *phy)
@@ -3362,13 +3449,12 @@ void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 	if (sta_setup_cmd == TWT_SETUP_CMD_REQUEST ||
 	    sta_setup_cmd == TWT_SETUP_CMD_SUGGEST) {
 		u64 interval = (u64)le16_to_cpu(twt_agrt->mantissa) << exp;
-		u64 flow_tsf, curr_tsf;
-		u32 rem;
+		u64 flow_tsf, curr_tsf, rem;
 
 		flow->sched = true;
 		flow->start_tsf = mt7996_mac_twt_sched_list_add(dev, flow);
 		curr_tsf = __mt7996_get_tsf(hw, &msta->vif->deflink);
-		div_u64_rem(curr_tsf - flow->start_tsf, interval, &rem);
+		div64_u64_rem(curr_tsf - flow->start_tsf, interval, &rem);
 		flow_tsf = curr_tsf + interval - rem;
 		twt_agrt->twt = cpu_to_le64(flow_tsf);
 	} else {
@@ -3376,15 +3462,18 @@ void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 	}
 	flow->tsf = le64_to_cpu(twt_agrt->twt);
 
+	WRITE_ONCE(msta_link->twt.flowid_mask,
+		   msta_link->twt.flowid_mask | BIT(flowid));
 	if (mt7996_mcu_twt_agrt_update(dev, &msta->vif->deflink, flow,
 				       MCU_TWT_AGRT_ADD)) {
+		WRITE_ONCE(msta_link->twt.flowid_mask,
+			   msta_link->twt.flowid_mask & ~BIT(flowid));
 		list_del(&flow->list);
 		goto unlock;
 	}
 
 	setup_cmd = TWT_SETUP_CMD_ACCEPT;
 	dev->twt.table_mask |= BIT(table_id);
-	msta_link->twt.flowid_mask |= BIT(flowid);
 	dev->twt.n_agrt++;
 
 unlock:
@@ -3416,7 +3505,8 @@ void mt7996_mac_twt_teardown_flow(struct mt7996_dev *dev,
 		return;
 
 	list_del_init(&flow->list);
-	msta_link->twt.flowid_mask &= ~BIT(flowid);
+	WRITE_ONCE(msta_link->twt.flowid_mask,
+		   msta_link->twt.flowid_mask & ~BIT(flowid));
 	dev->twt.table_mask &= ~BIT(flow->table_id);
 	dev->twt.n_agrt--;
 }
