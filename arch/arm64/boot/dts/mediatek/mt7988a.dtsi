@@ -1152,6 +1152,22 @@
 			interrupts = <GIC_SPI 213 IRQ_TYPE_LEVEL_HIGH>;
 		};
 
+		/*
+		 * EIP-197 crypto engine (safexcel). The engine's "global"
+		 * interrupt (SPI 213) is not used by safexcel and is shared with
+		 * wo_ccif2, so only the ring interrupts are listed.
+		 */
+		crypto: crypto@15600000 {
+			compatible = "inside-secure,safexcel-eip197b";
+			reg = <0 0x15600000 0 0x180000>;
+			interrupts = <GIC_SPI 214 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 215 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 216 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 217 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "ring0", "ring1", "ring2", "ring3";
+			status = "disabled";
+		};
+
 		wo_ilm0: syscon@151e0000 {
 			compatible = "mediatek,mt7988-wo-ilm", "syscon";
 			reg = <0 0x151e0000 0 0x8000>;

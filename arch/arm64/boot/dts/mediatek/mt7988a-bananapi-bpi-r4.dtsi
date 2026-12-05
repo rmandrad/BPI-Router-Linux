@@ -148,6 +148,10 @@
 	};
 };
 
+&crypto {
+	status = "okay";
+};
+
 &gmac2 {
 	managed = "in-band-status";
 	phy-mode = "usxgmii";
