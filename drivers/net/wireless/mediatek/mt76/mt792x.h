@@ -16,6 +16,9 @@
 
 #define MT792x_MAX_INTERFACES	4
 #define MT792x_WTBL_SIZE	20
+#if MT792x_WTBL_SIZE > 128
+#error "MT792x_WTBL_SIZE must not exceed 128"
+#endif
 #define MT792x_WTBL_RESERVED	(MT792x_WTBL_SIZE - 1)
 #define MT792x_WTBL_STA		(MT792x_WTBL_RESERVED - MT792x_MAX_INTERFACES)
 /* Sentinel for a lazily-allocated wcid that has not yet been assigned a slot.
@@ -110,6 +113,17 @@ enum mt792x_mlo_pm_state {
 	MT792x_MLO_LINK_ASSOC,
 	MT792x_MLO_CHANGED_PS_PENDING,
 	MT792x_MLO_CHANGED_PS,
+};
+
+/* FW ENUM_CHANNEL_WIDTH_T, which differs from CMD_CBW_* */
+enum mt792x_fw_chan_width {
+	MT792x_CW_20_40MHZ,
+	MT792x_CW_80MHZ,
+	MT792x_CW_160MHZ,
+	MT792x_CW_80P80MHZ,
+	MT792x_CW_5MHZ,
+	MT792x_CW_10MHZ,
+	MT792x_CW_320MHZ,
 };
 
 DECLARE_EWMA(avg_signal, 10, 8)
@@ -415,6 +429,9 @@ struct mt792x_dev {
 
 	struct work_struct ipv6_ns_work;
 	struct delayed_work mlo_pm_work;
+	struct work_struct clear_airtime_work;
+	spinlock_t wtbl_update_lock;
+	u32 wtbl_update_mask[MT792x_WTBL_SIZE];
 	/* IPv6 addresses for WoWLAN */
 	struct sk_buff_head ipv6_ns_list;
 
@@ -656,6 +673,7 @@ void mt792x_set_tsf(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		    u64 timestamp);
 void mt792x_tx_worker(struct mt76_worker *w);
 void mt792x_roc_timer(struct timer_list *timer);
+u8 mt792x_chandef_to_cw(const struct cfg80211_chan_def *chandef);
 void mt792x_csa_timer(struct timer_list *timer);
 void mt792x_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		  u32 queues, bool drop);

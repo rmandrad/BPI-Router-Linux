@@ -11,20 +11,79 @@
 #include "mac.h"
 #include "mcu.h"
 
+static bool mt7928_mac_wtbl_update(struct mt792x_dev *dev, int idx, u32 mask)
+{
+	unsigned long flags;
+
+	if (WARN_ON_ONCE(idx >= MT792x_WTBL_SIZE ||
+			 mask != MT_WTBL_UPDATE_ADM_COUNT_CLEAR))
+		return false;
+
+	spin_lock_irqsave(&dev->wtbl_update_lock, flags);
+	dev->wtbl_update_mask[idx] |= mask;
+	spin_unlock_irqrestore(&dev->wtbl_update_lock, flags);
+
+	schedule_work(&dev->clear_airtime_work);
+
+	return false;
+}
+
 bool mt7925_mac_wtbl_update(struct mt792x_dev *dev, int idx, u32 mask)
 {
-	u32 wtbl_update;
-
 	if (is_mt7928(&dev->mt76))
-		wtbl_update = MT7928_WTBL_UPDATE;
-	else
-		wtbl_update = MT7925_WTBL_UPDATE;
+		return mt7928_mac_wtbl_update(dev, idx, mask);
 
-	mt76_rmw(dev, wtbl_update, MT_WTBL_UPDATE_WLAN_IDX,
+	mt76_rmw(dev, MT7925_WTBL_UPDATE, MT_WTBL_UPDATE_WLAN_IDX,
 		 FIELD_PREP(MT_WTBL_UPDATE_WLAN_IDX, idx) | mask);
 
-	return mt76_poll(dev, wtbl_update, MT_WTBL_UPDATE_BUSY,
+	return mt76_poll(dev, MT7925_WTBL_UPDATE, MT_WTBL_UPDATE_BUSY,
 			 0, 5000);
+}
+
+void mt7928_mac_clear_tx_airtime_work(struct work_struct *work)
+{
+	struct mt792x_dev *dev = container_of(work, struct mt792x_dev,
+					      clear_airtime_work);
+	int i;
+
+	mt792x_mutex_acquire(dev);
+	for (i = 0; i < MT792x_WTBL_SIZE; i++) {
+		struct mt792x_link_sta *mlink;
+		struct mt792x_bss_conf *mconf;
+		struct mt76_wcid *wcid;
+		u32 mask;
+
+		spin_lock_irq(&dev->wtbl_update_lock);
+		mask = dev->wtbl_update_mask[i];
+		dev->wtbl_update_mask[i] = 0;
+		spin_unlock_irq(&dev->wtbl_update_lock);
+
+		if (!mask)
+			continue;
+
+		wcid = mt76_dereference(dev->mt76.wcid[i], &dev->mt76);
+		if (!wcid || !wcid->sta)
+			continue;
+
+		mlink = container_of(wcid, struct mt792x_link_sta, wcid);
+		mconf = mt792x_vif_to_link(mlink->sta->vif, wcid->link_id);
+		if (!mconf)
+			continue;
+
+		if (mt7925_mcu_sta_clear_tx_airtime(dev, mconf, mlink)) {
+			dev_err(dev->mt76.dev,
+				"failed to clear airtime of wtbl idx %d\n", i);
+			continue;
+		}
+
+		memset(mlink->airtime_ac, 0, sizeof(mlink->airtime_ac));
+	}
+	mt792x_mutex_release(dev);
+}
+
+static u32 mt7925_mac_airtime_delta(u32 cur, u32 last)
+{
+	return cur >= last ? cur - last : cur;
 }
 
 static void mt7925_mac_sta_poll(struct mt792x_dev *dev)
@@ -75,8 +134,10 @@ static void mt7925_mac_sta_poll(struct mt792x_dev *dev)
 			mlink->airtime_ac[i] = mt76_rr(dev, addr);
 			mlink->airtime_ac[i + 4] = mt76_rr(dev, addr + 4);
 
-			tx_time[i] = mlink->airtime_ac[i] - tx_last;
-			rx_time[i] = mlink->airtime_ac[i + 4] - rx_last;
+			tx_time[i] = mt7925_mac_airtime_delta(mlink->airtime_ac[i],
+							      tx_last);
+			rx_time[i] = mt7925_mac_airtime_delta(mlink->airtime_ac[i + 4],
+							      rx_last);
 
 			if ((tx_last | rx_last) & BIT(30))
 				clear = true;
@@ -84,11 +145,10 @@ static void mt7925_mac_sta_poll(struct mt792x_dev *dev)
 			addr += 8;
 		}
 
-		if (clear) {
-			mt7925_mac_wtbl_update(dev, idx,
-					       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+		if (clear &&
+		    mt7925_mac_wtbl_update(dev, idx,
+					   MT_WTBL_UPDATE_ADM_COUNT_CLEAR))
 			memset(mlink->airtime_ac, 0, sizeof(mlink->airtime_ac));
-		}
 
 		if (!msta || !mlink->wcid.sta)
 			continue;
@@ -214,6 +274,9 @@ static int mt7925_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
 	struct ieee80211_vif *vif;
 	struct ieee80211_hdr hdr;
 	u16 frame_control;
+
+	if (skb_headlen(skb) < hdr_gap + sizeof(*eth_hdr))
+		return -EINVAL;
 
 	if (le32_get_bits(rxd[3], MT_RXD3_NORMAL_ADDR_TYPE) !=
 	    MT_RXD3_NORMAL_U2M)
@@ -601,6 +664,9 @@ mt7925_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
 	}
 
 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
+	if (hdr_gap >= skb_headlen(skb))
+		return -EINVAL;
+
 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
 		if (mt7925_reverse_frag0_hdr_trans(skb, hdr_gap))
 			return -EINVAL;
@@ -1139,9 +1205,9 @@ mt7928_mac_add_txs_skb_msg(struct mt792x_dev *dev, struct mt76_wcid *wcid,
 	struct ieee80211_supported_band *sband;
 	struct mt76_dev *mdev = &dev->mt76;
 	struct ieee80211_tx_info *info;
+	struct rate_info rate = {};
 	struct sk_buff_head list;
 	u32 txrate, mode, stbc;
-	struct rate_info rate;
 	struct mt76_phy *mphy;
 	struct sk_buff *skb;
 	bool cck = false;
@@ -1495,7 +1561,7 @@ void mt7925_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
 {
 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
 	__le32 *rxd = (__le32 *)skb->data;
-	__le32 *end = (__le32 *)&skb->data[skb->len];
+	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
 	enum rx_pkt_type type;
 	u16 flag;
 
