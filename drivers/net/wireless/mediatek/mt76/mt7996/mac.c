@@ -942,8 +942,7 @@ void mt7996_mac_write_txwi(struct mt7996_dev *dev, __le32 *txwi,
 	txwi[5] = cpu_to_le32(val);
 
 	val = MT_TXD6_DAS | MT_TXD6_VTA;
-	if ((q_idx >= MT_LMAC_ALTX0 && q_idx <= MT_LMAC_BCN0) ||
-	    skb->protocol == cpu_to_be16(ETH_P_PAE))
+	if (q_idx >= MT_LMAC_ALTX0 && q_idx <= MT_LMAC_BCN0)
 		val |= MT_TXD6_DIS_MAT;
 
 	if (is_mt7996(&dev->mt76))
@@ -1011,8 +1010,8 @@ mt7996_tx_use_mgmt(struct mt7996_dev *dev, struct sk_buff *skb)
 	return false;
 }
 
-/* The hardware address translation does not suit EAPOL frames: they take the
- * link addresses in A1 and A2 and keep the MLD addresses in A3 and A4.
+/* An EAPOL frame takes the link addresses in A1 and A2 alone and keeps the
+ * MLD addresses in A3 and A4.
  */
 static bool
 mt7996_tx_link_addr_set(struct mt76_dev *mdev, struct mt76_tx_info *tx_info,
@@ -1088,6 +1087,7 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	bool fixed_link = false, link_addr = false;
 	bool mld_peer = sta && sta->mlo;
 	bool eapol = mld_peer && pae && !is_8023;
+	bool translated = false;
 	int tid = -1;
 	u8 link_id;
 
@@ -1117,7 +1117,11 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
 	} else if (msta && pae && !is_8023) {
 		link_id = wcid->link_id;
-		fixed_link = mld_peer;
+
+		/* the hardware translates the MLD addresses on an AC queue */
+		translated = mld_peer && qid < MT_TXQ_PSD;
+		fixed_link = mld_peer && !translated;
+		eapol &= !translated;
 	} else if (mld_peer && !is_8023) {
 		/* the link that mt7996_tx() took for a frame on the ALTX
 		 * queue, which disables the address translation
@@ -1181,9 +1185,12 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	pid = mt76_tx_status_skb_add(mdev, wcid, tx_info->skb);
 	memset(txwi_ptr, 0, MT_TXD_SIZE);
 	/* Transmit non qos data by 802.11 header and need to fill txd by host*/
-	if (!is_8023 || pid >= MT_PACKET_ID_FIRST)
+	if (!is_8023 || pid >= MT_PACKET_ID_FIRST) {
 		mt7996_mac_write_txwi(dev, txwi_ptr, tx_info->skb, wcid, key,
 				      pid, qid, 0, link_id, fixed_link);
+		if (pae && !translated)
+			ptr[6] |= cpu_to_le32(MT_TXD6_DIS_MAT);
+	}
 
 	/* MT7996 and MT7992 require driver to provide the MAC TXP for AddBA
 	 * req
