@@ -507,7 +507,6 @@ struct mt7996_dev {
 	u8 chainshift[__MT_MAX_BAND];
 	u32 hif_idx;
 
-	struct work_struct init_work;
 	struct work_struct rc_work;
 	struct work_struct dump_work;
 	struct work_struct reset_work;
@@ -1050,6 +1049,7 @@ static inline bool mt7996_has_ext_eeprom(struct mt7996_dev *dev)
 }
 
 void mt7996_mac_init(struct mt7996_dev *dev);
+void mt7996_init_led_mux(struct mt7996_dev *dev);
 void mt7996_mac_reset_counters(struct mt7996_phy *phy);
 void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
 void mt7996_mac_enable_nf(struct mt7996_dev *dev, u8 band);
