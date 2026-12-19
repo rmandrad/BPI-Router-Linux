@@ -2600,41 +2600,6 @@ mt7996_set_antenna(struct ieee80211_hw *hw, int radio_idx,
 	return 0;
 }
 
-/*
- * With WED RX offload, data frames reach the host without the P-RXV group,
- * so mac80211 gets no signal from them and has none to report for the link.
- * The WTBL RCPI that mt7996_mac_sta_poll() reads is measured on frames this
- * station sends on this link (CTS/BA/ACK): report it as the link signal.
- */
-static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
-				       struct ieee80211_vif *vif,
-				       struct ieee80211_link_sta *link_sta,
-				       struct link_station_info *link_sinfo)
-{
-	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
-	struct mt7996_sta_link *msta_link;
-	int avg;
-
-	rcu_read_lock();
-
-	msta_link = mt7996_sta_link(msta, link_sta->link_id);
-	/* ack_signal stays 0 until the link has been polled */
-	if (!msta_link || !msta_link->ack_signal)
-		goto out;
-
-	link_sinfo->signal = msta_link->ack_signal;
-	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
-
-	avg = ewma_avg_signal_read(&msta_link->avg_ack_signal);
-	if (avg) {
-		link_sinfo->signal_avg = -avg;
-		link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL_AVG);
-	}
-
-out:
-	rcu_read_unlock();
-}
-
 static void mt7996_sta_statistics(struct ieee80211_hw *hw,
 				  struct ieee80211_vif *vif,
 				  struct ieee80211_sta *sta,
@@ -3523,7 +3488,6 @@ const struct ieee80211_ops mt7996_ops = {
 	.set_bitrate_mask = mt7996_set_bitrate_mask,
 	.set_coverage_class = mt7996_set_coverage_class,
 	.sta_statistics = mt7996_sta_statistics,
-	.link_sta_statistics = mt7996_link_sta_statistics,
 	.sta_set_4addr = mt7996_sta_set_4addr,
 	.sta_set_decap_offload = mt7996_sta_set_decap_offload,
 	.sta_set_airtime_weight = mt7996_sta_set_airtime_weight,
