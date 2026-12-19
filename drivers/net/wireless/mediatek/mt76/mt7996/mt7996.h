@@ -1028,8 +1028,6 @@ void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
 u16 mt7996_mac_sta_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 			 struct ieee80211_sta *sta);
 u8 mt7996_sta_seclink_get(struct mt7996_dev *dev, struct mt7996_sta *msta);
-u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
-		       struct mt7996_sta *msta, u8 tid, u32 hash);
 void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
 			      struct ieee80211_sta *sta,
 			      struct ieee80211_twt_setup *twt);
