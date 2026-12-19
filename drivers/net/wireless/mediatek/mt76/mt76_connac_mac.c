@@ -134,8 +134,7 @@ void mt76_connac_pm_dequeue_skbs(struct mt76_phy *phy,
 			continue;
 
 		if (wcid && wcid->sta)
-			sta = container_of((void *)wcid, struct ieee80211_sta,
-					   drv_priv);
+			sta = wcid_to_sta(wcid);
 
 		mt76_tx(phy, sta, wcid, pm->tx_q[i].skb);
 		pm->tx_q[i].skb = NULL;
@@ -976,6 +975,9 @@ int mt76_connac2_reverse_frag0_hdr_trans(struct ieee80211_vif *vif,
 	struct ieee80211_sta *sta;
 	struct ieee80211_hdr hdr;
 	u16 frame_control;
+
+	if (skb_headlen(skb) < hdr_offset + sizeof(*eth_hdr))
+		return -EINVAL;
 
 	if (le32_get_bits(rxd[3], MT_RXD3_NORMAL_ADDR_TYPE) !=
 	    MT_RXD3_NORMAL_U2M)

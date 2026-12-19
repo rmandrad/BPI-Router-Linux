@@ -31,8 +31,12 @@
 
 #define MT7603_PRE_TBTT_TIME	5000 /* ms */
 
-#define MT7603_WATCHDOG_TIME	100 /* ms */
-#define MT7603_WATCHDOG_TIMEOUT	10 /* number of checks */
+#define MT7603_WATCHDOG_TIME		100 /* ms */
+#define MT7603_WATCHDOG_TIMEOUT		10 /* number of checks */
+#define MT7603_WATCHDOG_BCAST_TIMEOUT	100 /* number of beacon intervals */
+
+/* mt76_tx_status_skb_add() never returns MT_PACKET_ID_MASK */
+#define MT7603_PACKET_ID_BCAST		MT_PACKET_ID_MASK
 
 #define MT7603_EDCCA_BLOCK_TH	10
 
@@ -86,6 +90,7 @@ struct mt7603_sta {
 struct mt7603_vif {
 	struct mt7603_sta sta; /* must be first */
 
+	struct mt76_rx_group_pn rx_group_pn;
 	u8 idx;
 };
 
@@ -97,6 +102,7 @@ enum mt7603_reset_cause {
 	RESET_CAUSE_RX_PSE_BUSY,
 	RESET_CAUSE_MCU_HANG,
 	RESET_CAUSE_RESET_FAILED,
+	RESET_CAUSE_BCAST_TXS_TIMEOUT,
 	__RESET_CAUSE_MAX
 };
 
@@ -141,7 +147,10 @@ struct mt7603_dev {
 	s8 sensitivity;
 	u8 sensitivity_limit;
 
+	bool bcast_queued;
+
 	u8 beacon_check;
+	u8 bcast_check;
 	u8 tx_hang_check;
 	u8 tx_dma_check;
 	u8 rx_dma_check;
@@ -155,6 +164,7 @@ struct mt7603_dev {
 
 	u32 reset_test;
 
+	u8 failed_pse_reset_attempts;
 	unsigned int reset_cause[__RESET_CAUSE_MAX];
 };
 

@@ -3,6 +3,7 @@
  * Copyright (C) 2022 MediaTek Inc.
  */
 
+#include <linux/iopoll.h>
 #include "mt7996.h"
 #include "../dma.h"
 #include "mac.h"
@@ -944,17 +945,39 @@ int mt7996_dma_init(struct mt7996_dev *dev)
 	if (ret < 0)
 		return ret;
 
-	ret = mt7996_npu_rx_queues_init(dev);
-	if (ret)
-		return ret;
-
 	netif_napi_add_tx(dev->mt76.tx_napi_dev, &dev->mt76.tx_napi,
 			  mt7996_poll_tx);
 	napi_enable(&dev->mt76.tx_napi);
 
+	ret = mt7996_npu_rx_queues_init(dev);
+	if (ret) {
+		mt7996_dma_rx_napi_disable(dev);
+		mt7996_dma_cleanup(dev);
+		return ret;
+	}
+
 	mt7996_dma_enable(dev, false);
 
 	return 0;
+}
+
+static void
+mt7996_wed_int_agent_disable(struct mt7996_dev *dev,
+			     struct mtk_wed_device *wed)
+{
+	u32 val;
+
+	if (!mtk_wed_device_active(wed))
+		return;
+
+	val = mtk_wed_device_reg_read(wed, MT_WED_CTRL);
+	mtk_wed_device_reg_write(wed, MT_WED_CTRL,
+				 val & ~MT_WED_CTRL_WPDMA_INT_AGENT_EN);
+
+	if (read_poll_timeout(mtk_wed_device_reg_read, val,
+			      !(val & MT_WED_CTRL_WPDMA_INT_AGENT_BUSY),
+			      100, 20000, false, wed, MT_WED_CTRL))
+		dev_warn(dev->mt76.dev, "WED interrupt agent still busy\n");
 }
 
 void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
@@ -996,8 +1019,11 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 		mt7996_rro_msdu_page_map_free(dev);
 
 	/* reset wfsys */
-	if (force)
+	if (force) {
+		mt7996_wed_int_agent_disable(dev, &dev->mt76.mmio.wed_hif2);
+		mt7996_wed_int_agent_disable(dev, &dev->mt76.mmio.wed);
 		mt7996_wfsys_reset(dev);
+	}
 
 	if (dev->hif2 && mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
 		mtk_wed_device_dma_reset(&dev->mt76.mmio.wed_hif2);
@@ -1047,6 +1073,16 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 	}
 
 	mt7996_dma_enable(dev, !force);
+}
+
+void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dev->mt76.napi); i++) {
+		if (dev->mt76.napi[i].dev)
+			napi_disable(&dev->mt76.napi[i]);
+	}
 }
 
 void mt7996_dma_cleanup(struct mt7996_dev *dev)
