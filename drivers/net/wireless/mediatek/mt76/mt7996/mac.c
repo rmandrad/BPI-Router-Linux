@@ -1093,7 +1093,6 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	bool wake = false;
 	__le32 *ptr = (__le32 *)txwi_ptr;
 	u8 *txwi = (u8 *)txwi_ptr;
-	bool host_txd = false;
 	u8 link_id;
 
 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
@@ -1127,12 +1126,6 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 						 ~IEEE80211_QOS_CTL_TID_MASK) |
 						tid;
 				ieee80211_refresh_tx_agg_session_timer(sta, tid);
-				/*
-				 * Without a host TXD the firmware takes the
-				 * TID of an 802.3 frame from its IP DSCP and
-				 * keeps it on the link of that TID.
-				 */
-				host_txd = true;
 			}
 		}
 
@@ -1215,8 +1208,6 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	memset(txwi_ptr, 0, MT_TXD_SIZE);
 	/* Transmit non qos data by 802.11 header and need to fill txd by host*/
 	if (!is_8023 || pid >= MT_PACKET_ID_FIRST)
-		host_txd = true;
-	if (host_txd)
 		mt7996_mac_write_txwi(dev, txwi_ptr, tx_info->skb, wcid, key,
 				      pid, qid, 0, link_id);
 
@@ -1268,7 +1259,7 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 
 		txp->fw.flags = cpu_to_le16(MT_CT_INFO_FROM_HOST);
 
-		if (host_txd)
+		if (!is_8023 || pid >= MT_PACKET_ID_FIRST)
 			txp->fw.flags |= cpu_to_le16(MT_CT_INFO_APPLY_TXD);
 
 		if (!key)
