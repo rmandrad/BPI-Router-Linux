@@ -650,7 +650,7 @@ mtk_wed_amsdu_init(struct mtk_wed_device *dev)
 	}
 
 	/* Kite and Eagle E1 PCIE1 tx ring 22 flow control issue */
-	if (dev->wlan.id == 0x7991 || dev->wlan.id == 0x7992)
+	if (dev->wlan.fc_disable)
 		wed_clr(dev, MTK_WED_AMSDU_FIFO, MTK_WED_AMSDU_IS_PRIOR0_RING);
 
 	wed_set(dev, MTK_WED_CTRL, MTK_WED_CTRL_TX_AMSDU_EN);
@@ -1286,7 +1286,7 @@ mtk_wed_set_wpdma(struct mtk_wed_device *dev)
 
 	wed_w32(dev, MTK_WED_RRO_RX_D_CFG(0), dev->wlan.wpdma_rx_rro[0]);
 	wed_w32(dev, MTK_WED_RRO_RX_D_CFG(1), dev->wlan.wpdma_rx_rro[1]);
-	for (i = 0; i < MTK_WED_RX_PAGE_QUEUES; i++)
+	for (i = 0; i < dev->wlan.pg_ring_num; i++)
 		wed_w32(dev, MTK_WED_RRO_MSDU_PG_RING_CFG(i),
 			dev->wlan.wpdma_rx_pg + i * 0x10);
 }
@@ -2207,6 +2207,7 @@ static void
 mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 irq_mask, bool reset)
 {
 	int i;
+	u32 val = 0;
 
 	wed_w32(dev, MTK_WED_WPDMA_INT_MASK, irq_mask);
 	wed_w32(dev, MTK_WED_INT_MASK, irq_mask);
@@ -2234,19 +2235,30 @@ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 irq_mask, bool reset)
 		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_RX1_DONE_TRIG,
 			   dev->wlan.rro_rx_tbit[1]));
 
-	wed_w32(dev, MTK_WED_WPDMA_INT_CTRL_RRO_MSDU_PG,
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG0_EN |
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG0_CLR |
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG1_EN |
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG1_CLR |
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG2_EN |
-		MTK_WED_WPDMA_INT_CTRL_RRO_PG2_CLR |
-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG0_DONE_TRIG,
-			   dev->wlan.rx_pg_tbit[0]) |
-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG1_DONE_TRIG,
-			   dev->wlan.rx_pg_tbit[1]) |
-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG2_DONE_TRIG,
-			   dev->wlan.rx_pg_tbit[2]));
+	switch (dev->wlan.pg_ring_num) {
+	case 3:
+		val |= MTK_WED_WPDMA_INT_CTRL_RRO_PG2_EN |
+		       MTK_WED_WPDMA_INT_CTRL_RRO_PG2_CLR |
+		       MTK_WED_WPDMA_INT_CTRL_RRO_PG1_EN |
+		       MTK_WED_WPDMA_INT_CTRL_RRO_PG1_CLR |
+		       FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG2_DONE_TRIG,
+				  dev->wlan.rx_pg_tbit[2]) |
+		       FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG1_DONE_TRIG,
+				  dev->wlan.rx_pg_tbit[1]);
+		fallthrough;
+	case 1:
+		val |= MTK_WED_WPDMA_INT_CTRL_RRO_PG0_EN |
+		       MTK_WED_WPDMA_INT_CTRL_RRO_PG0_CLR |
+		       FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG0_DONE_TRIG,
+				  dev->wlan.rx_pg_tbit[0]);
+		wed_w32(dev, MTK_WED_WPDMA_INT_CTRL_RRO_MSDU_PG, val);
+		break;
+	default:
+		if (dev->wlan.hw_rro)
+			dev_err(dev->hw->dev, "rx_pg_ring num %u is not valid\n",
+				dev->wlan.pg_ring_num);
+		break;
+	}
 
 	/* RRO_MSDU_PG_RING2_CFG1_FLD_DRV_EN should be enabled after
 	 * WM FWDL completed, otherwise RRO_MSDU_PG ring may broken
