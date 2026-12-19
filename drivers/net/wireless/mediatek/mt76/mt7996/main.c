@@ -3176,6 +3176,55 @@ out:
 	return ret;
 }
 
+static bool mlo_flow_spread = true;
+module_param(mlo_flow_spread, bool, 0644);
+MODULE_PARM_DESC(mlo_flow_spread,
+		 "Spread the flows of an AP MLD station over its default and secondary links (experimental)");
+
+/*
+ * Each access category has one even and one odd TID (BE 0/3, BK 2/1,
+ * VI 4/5, VO 6/7), and data frames of an MLO station go to the default link
+ * for even TIDs and to the secondary link for odd ones. Moving a flow to the
+ * other TID of its access category therefore moves it to the other link with
+ * the same QoS, and a TID still never uses two links: its sequence numbers
+ * and BA window stay on one link.
+ */
+static u8 mt7996_tid_sibling(u8 tid)
+{
+	return tid < 4 ? tid ^ 3 : tid ^ 1;
+}
+
+/*
+ * Pick the TID of one flow of an MLO station: @tid, or its sibling when bit 0
+ * of @hash is set and the secondary link can carry traffic. Called under RCU.
+ */
+u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+		       struct mt7996_sta *msta, u8 tid, u32 hash)
+{
+	u8 deflink_id = msta->deflink_id, seclink_id = msta->seclink_id;
+	struct mt7996_sta_link *msta_link;
+	struct ieee80211_bss_conf *conf;
+
+	if (!(hash & 1) || !READ_ONCE(mlo_flow_spread) ||
+	    vif->type != NL80211_IFTYPE_AP ||
+	    deflink_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
+	    seclink_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
+	    seclink_id == deflink_id)
+		return tid;
+
+	/* the secondary link must be up: not torn down, not in CAC */
+	msta_link = mt7996_sta_link(msta, seclink_id);
+	if (!msta_link || !msta_link->wcid.sta ||
+	    !mt7996_vif_link(dev, vif, seclink_id))
+		return tid;
+
+	conf = rcu_dereference(vif->link_conf[seclink_id]);
+	if (!conf || !conf->enable_beacon)
+		return tid;
+
+	return mt7996_tid_sibling(tid);
+}
+
 static int
 mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 			     struct ieee80211_vif *vif,
@@ -3185,30 +3234,50 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
-	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+	struct mtk_wed_device *wed;
 	struct mt7996_sta_link *msta_link;
 	struct mt7996_vif_link *link;
+	u8 link_id, tid;
+	int ret;
 
-	link = mt7996_vif_link(dev, vif, msta->deflink_id);
+	/*
+	 * Offloaded flows carry no DSCP here, so treat them as best effort
+	 * (TID 0) and spread them with its sibling TID 3. The PPE resolves
+	 * this path once per flow and netfilter does too, so a counter would
+	 * give every flow the same answer: pick at random. TID 3 needs a TX BA
+	 * session already; the software path sets one up from the first
+	 * frames of the flows it moves to TID 3.
+	 */
+	tid = mt7996_sta_flow_tid(dev, vif, msta, 0, get_random_u32());
+	if (tid && !(READ_ONCE(msta->ba_tx_mask) & BIT(tid)))
+		tid = 0;
+
+again:
+	wed = &dev->mt76.mmio.wed;
+	link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
+
+	ret = -EIO;
+	link = mt7996_vif_link(dev, vif, link_id);
 	if (!link)
-		return -EIO;
+		goto fallback;
 
-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
+	msta_link = mt7996_sta_link(msta, link_id);
 	if (!msta_link)
-		return -EIO;
+		goto fallback;
 
 	if (!msta_link->wcid.sta ||
 	    msta_link->wcid.idx >= mt7996_wtbl_sta_limit(dev))
-		return -EIO;
+		goto fallback;
 
 	if (dev->hif2 &&
 	    ((is_mt7996(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND2) ||
 	     (is_mt7992(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND1)))
 		wed = &dev->mt76.mmio.wed_hif2;
 
+	ret = -ENODEV;
 	if (!mtk_wed_device_active(wed) &&
 	    !mt76_npu_device_active(&dev->mt76))
-		return -ENODEV;
+		goto fallback;
 
 	path->type = DEV_PATH_MTK_WDMA;
 	path->dev = ctx->dev;
@@ -3231,9 +3300,25 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 		path->mtk_wdma.amsdu = msta_link->wcid.amsdu;
 	else
 		path->mtk_wdma.amsdu = 0;
+
+	/* the PPE applies a TID only through WED A-MSDU */
+	ret = -EOPNOTSUPP;
+	if (tid && !path->mtk_wdma.amsdu)
+		goto fallback;
+
+	path->mtk_wdma.tid = tid;
 	ctx->dev = NULL;
 
 	return 0;
+
+fallback:
+	/* the secondary link cannot take the flow: use TID 0 on the default */
+	if (tid) {
+		tid = 0;
+		goto again;
+	}
+
+	return ret;
 }
 
 #if defined(CONFIG_NET_MEDIATEK_SOC_WED) || defined(CONFIG_MT7996_NPU)

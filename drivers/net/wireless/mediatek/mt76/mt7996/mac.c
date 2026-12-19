@@ -1103,7 +1103,20 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 
 	if (sta && (is_8023 || ieee80211_is_data_qos(hdr->frame_control)) && sta->mlo &&
 	    likely(tx_info->skb->protocol != cpu_to_be16(ETH_P_PAE))) {
-		u8 tid = tx_info->skb->priority & IEEE80211_QOS_CTL_TID_MASK;
+		struct sk_buff *skb = tx_info->skb;
+		u8 tid = skb->priority & IEEE80211_QOS_CTL_TID_MASK;
+
+		/*
+		 * The TXD takes the TID of an 802.3 frame from skb->priority,
+		 * so such a flow can move to the sibling TID (and link); an
+		 * 802.11 frame carries its TID in the QoS header.
+		 */
+		if (is_8023 && vif) {
+			tid = mt7996_sta_flow_tid(dev, vif, msta, tid,
+						  skb_get_hash(skb));
+			skb->priority = (skb->priority &
+					 ~IEEE80211_QOS_CTL_TID_MASK) | tid;
+		}
 
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
 	} else if (is_8023) {
