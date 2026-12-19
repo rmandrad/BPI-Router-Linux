@@ -3241,29 +3241,34 @@ static u8 mt7996_tid_sibling(u8 tid)
  * Pick the TID of one flow of an MLO station: @tid, or its sibling when bit 0
  * of @hash is set and the secondary link can carry traffic. Called under RCU.
  */
-u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
-		       struct mt7996_sta *msta, u8 tid, u32 hash)
+static enum mt7996_spread_stat
+mt7996_sta_flow_spread_check(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+			     struct mt7996_sta *msta)
 {
 	u8 deflink_id = msta->deflink_id, seclink_id = msta->seclink_id;
 	struct mt7996_sta_link *msta_link;
 	struct ieee80211_bss_conf *conf;
 
-	if (!(hash & 1) || !READ_ONCE(mlo_flow_spread) ||
-	    vif->type != NL80211_IFTYPE_AP ||
-	    deflink_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
+	if (!READ_ONCE(mlo_flow_spread))
+		return MT7996_SPREAD_OFF;
+
+	if (vif->type != NL80211_IFTYPE_AP)
+		return MT7996_SPREAD_NOT_AP;
+
+	if (deflink_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
 	    seclink_id >= IEEE80211_MLD_MAX_NUM_LINKS ||
 	    seclink_id == deflink_id)
-		return tid;
+		return MT7996_SPREAD_LINK_IDS;
 
 	/* the secondary link must be up: not torn down, not in CAC */
 	msta_link = mt7996_sta_link(msta, seclink_id);
 	if (!msta_link || !msta_link->wcid.sta ||
 	    !mt7996_vif_link(dev, vif, seclink_id))
-		return tid;
+		return MT7996_SPREAD_SEC_DOWN;
 
 	conf = rcu_dereference(vif->link_conf[seclink_id]);
 	if (!conf || !conf->enable_beacon)
-		return tid;
+		return MT7996_SPREAD_NO_BEACON;
 
 	/*
 	 * A client that associates while the 5 GHz link is in CAC can get
@@ -3272,9 +3277,26 @@ u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	 */
 	if (!conf->chanreq.oper.chan ||
 	    conf->chanreq.oper.chan->band == NL80211_BAND_2GHZ)
-		return tid;
+		return MT7996_SPREAD_BAND_2G;
 
-	return mt7996_tid_sibling(tid);
+	return MT7996_SPREAD_MOVED;
+}
+
+/*
+ * Pick the TID of one flow of an MLO station: @tid, or its sibling when bit 0
+ * of @hash is set and the secondary link can carry traffic. Called under RCU.
+ */
+u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+		       struct mt7996_sta *msta, u8 tid, u32 hash)
+{
+	enum mt7996_spread_stat stat;
+
+	stat = mt7996_sta_flow_spread_check(dev, vif, msta);
+	if (stat == MT7996_SPREAD_MOVED && !(hash & 1))
+		stat = MT7996_SPREAD_KEEP;
+	msta->spread_stats[stat]++;
+
+	return stat == MT7996_SPREAD_MOVED ? mt7996_tid_sibling(tid) : tid;
 }
 
 static int
@@ -3301,8 +3323,10 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 	 * frames of the flows it moves to TID 3.
 	 */
 	tid = mt7996_sta_flow_tid(dev, vif, msta, 0, get_random_u32());
-	if (tid && !(READ_ONCE(msta->ba_tx_mask) & BIT(tid)))
+	if (tid && !(READ_ONCE(msta->ba_tx_mask) & BIT(tid))) {
+		msta->spread_stats[MT7996_SPREAD_HW_NO_BA]++;
 		tid = 0;
+	}
 
 again:
 	wed = &dev->mt76.mmio.wed;
@@ -3360,12 +3384,15 @@ again:
 
 	path->mtk_wdma.tid = tid;
 	ctx->dev = NULL;
+	if (tid)
+		msta->spread_stats[MT7996_SPREAD_HW_SIBLING]++;
 
 	return 0;
 
 fallback:
 	/* the secondary link cannot take the flow: use TID 0 on the default */
 	if (tid) {
+		msta->spread_stats[MT7996_SPREAD_HW_FALLBACK]++;
 		tid = 0;
 		goto again;
 	}

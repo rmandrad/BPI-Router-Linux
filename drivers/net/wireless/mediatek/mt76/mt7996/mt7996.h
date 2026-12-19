@@ -321,6 +321,22 @@ struct mt7996_sta_ba {
 	bool amsdu;
 };
 
+/* why mt7996_sta_flow_tid() kept or moved a flow, for debugfs */
+enum mt7996_spread_stat {
+	MT7996_SPREAD_KEEP,		/* the hash picked the flow's own TID */
+	MT7996_SPREAD_MOVED,		/* moved to the sibling TID */
+	MT7996_SPREAD_OFF,		/* mlo_flow_spread=0 */
+	MT7996_SPREAD_NOT_AP,
+	MT7996_SPREAD_LINK_IDS,		/* no default/secondary link pair */
+	MT7996_SPREAD_SEC_DOWN,		/* secondary link not set up */
+	MT7996_SPREAD_NO_BEACON,	/* secondary link not beaconing */
+	MT7996_SPREAD_BAND_2G,		/* secondary link on 2.4 GHz */
+	MT7996_SPREAD_HW_NO_BA,		/* WED flow: no BA on the sibling */
+	MT7996_SPREAD_HW_FALLBACK,	/* WED flow: sibling path failed */
+	MT7996_SPREAD_HW_SIBLING,	/* WED flow sent on the sibling */
+	__MT7996_SPREAD_MAX,
+};
+
 struct mt7996_sta {
 	struct mt7996_sta_link deflink; /* must be first */
 	struct mt7996_sta_link __rcu *link[IEEE80211_MLD_MAX_NUM_LINKS];
@@ -337,6 +353,8 @@ struct mt7996_sta {
 	u16 ba_rx_mask;
 	struct mt7996_sta_ba ba_tx[IEEE80211_NUM_TIDS];
 	struct mt7996_sta_ba ba_rx[IEEE80211_NUM_TIDS];
+
+	u32 spread_stats[__MT7996_SPREAD_MAX];
 
 	struct mt7996_vif *vif;
 };
