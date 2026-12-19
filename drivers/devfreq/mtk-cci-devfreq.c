@@ -286,7 +286,7 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 	cpufreq_cpu_put(policy);
 
-	drv = devm_kzalloc(dev, sizeof(*drv), GFP_KERNEL);
+	drv = devm_kzalloc_obj(dev, *drv);
 	if (!drv)
 		return -ENOMEM;
 
@@ -391,7 +391,7 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	passive_data = devm_kzalloc(dev, sizeof(*passive_data), GFP_KERNEL);
+	passive_data = devm_kzalloc_obj(dev, *passive_data);
 	if (!passive_data)
 		return -ENOMEM;
 

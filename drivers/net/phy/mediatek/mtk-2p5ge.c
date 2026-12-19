@@ -637,8 +637,7 @@ static int mt798x_2p5ge_phy_probe(struct phy_device *phydev)
 	struct pinctrl *pinctrl;
 	int ret;
 
-	priv = devm_kzalloc(&phydev->mdio.dev, sizeof(struct mtk_socphy_priv),
-			    GFP_KERNEL);
+	priv = devm_kzalloc_obj(&phydev->mdio.dev, struct mtk_socphy_priv);
 	if (!priv)
 		return -ENOMEM;
 
