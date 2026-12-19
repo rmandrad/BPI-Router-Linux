@@ -1060,72 +1060,10 @@ mt7996_queues_show(struct seq_file *s, void *data)
 
 DEFINE_SHOW_ATTRIBUTE(mt7996_queues);
 
-static int
-mt7996_sta_mlo_spread_show(struct seq_file *s, void *data)
-{
-	static const char * const names[__MT7996_SPREAD_MAX] = {
-		[MT7996_SPREAD_KEEP] = "keep (hash)",
-		[MT7996_SPREAD_MOVED] = "moved to sibling TID",
-		[MT7996_SPREAD_OFF] = "off",
-		[MT7996_SPREAD_NOT_AP] = "not AP",
-		[MT7996_SPREAD_LINK_IDS] = "no link pair",
-		[MT7996_SPREAD_SEC_DOWN] = "secondary down",
-		[MT7996_SPREAD_NO_BEACON] = "secondary not beaconing",
-		[MT7996_SPREAD_BAND_2G] = "secondary on 2.4 GHz",
-		[MT7996_SPREAD_HW_NO_BA] = "WED: no BA on sibling",
-		[MT7996_SPREAD_HW_FALLBACK] = "WED: sibling path failed",
-		[MT7996_SPREAD_HW_SIBLING] = "WED: flow on sibling",
-	};
-	struct ieee80211_sta *sta = s->private;
-	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
-	struct ieee80211_vif *vif;
-	unsigned int link_id;
-	int i;
-
-	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
-
-	seq_printf(s, "deflink %u seclink %u ba_tx_mask 0x%04x valid_links 0x%04x\n",
-		   msta->deflink_id, msta->seclink_id, msta->ba_tx_mask,
-		   sta->valid_links);
-
-	rcu_read_lock();
-	for (link_id = 0; link_id < IEEE80211_MLD_MAX_NUM_LINKS; link_id++) {
-		struct mt7996_sta_link *msta_link;
-		struct ieee80211_bss_conf *conf;
-
-		msta_link = rcu_dereference(msta->link[link_id]);
-		if (!msta_link)
-			continue;
-
-		conf = rcu_dereference(vif->link_conf[link_id]);
-		seq_printf(s,
-			   "link %u: wcid %u sta %d link_valid %d amsdu %d rx_packets %u tx_packets %u ack_signal %d beacon %d band %d\n",
-			   link_id, msta_link->wcid.idx, msta_link->wcid.sta,
-			   msta_link->wcid.link_valid, msta_link->wcid.amsdu,
-			   msta_link->wcid.stats.rx_packets,
-			   msta_link->wcid.stats.tx_packets,
-			   msta_link->ack_signal,
-			   conf ? conf->enable_beacon : -1,
-			   conf && conf->chanreq.oper.chan ?
-			   conf->chanreq.oper.chan->band : -1);
-	}
-	rcu_read_unlock();
-
-	for (i = 0; i < __MT7996_SPREAD_MAX; i++)
-		seq_printf(s, "%-26s %u\n", names[i],
-			   READ_ONCE(msta->spread_stats[i]));
-
-	return 0;
-}
-
-DEFINE_SHOW_ATTRIBUTE(mt7996_sta_mlo_spread);
-
 void mt7996_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			    struct ieee80211_sta *sta, struct dentry *dir)
 {
 	debugfs_create_file("hw-queues", 0400, dir, sta, &mt7996_queues_fops);
-	debugfs_create_file("mlo_spread", 0400, dir, sta,
-			    &mt7996_sta_mlo_spread_fops);
 }
 
 static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
