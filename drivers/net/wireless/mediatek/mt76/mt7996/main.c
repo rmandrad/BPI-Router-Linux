@@ -2605,6 +2605,9 @@ mt7996_set_antenna(struct ieee80211_hw *hw, int radio_idx,
  * so mac80211 gets no signal from them and has none to report for the link.
  * The WTBL RCPI that mt7996_mac_sta_poll() reads is measured on frames this
  * station sends on this link (CTS/BA/ACK): report it as the link signal.
+ * sta_poll reads every link of an MLD station, and the RCPI of a link that
+ * has received nothing is stale (-16 dBm seen next to -70 dBm on the busy
+ * link), so only report links the firmware counted received MSDUs on.
  */
 static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 				       struct ieee80211_vif *vif,
@@ -2612,14 +2615,19 @@ static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 				       struct link_station_info *link_sinfo)
 {
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_sta_link *msta_link;
 	int avg;
+
+	if (!mtk_wed_device_active(&dev->mt76.mmio.wed))
+		return;
 
 	rcu_read_lock();
 
 	msta_link = mt7996_sta_link(msta, link_sta->link_id);
 	/* ack_signal stays 0 until the link has been polled */
-	if (!msta_link || !msta_link->ack_signal)
+	if (!msta_link || !msta_link->ack_signal ||
+	    !msta_link->wcid.stats.rx_packets)
 		goto out;
 
 	link_sinfo->signal = msta_link->ack_signal;
