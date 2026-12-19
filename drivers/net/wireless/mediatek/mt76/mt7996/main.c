@@ -3257,6 +3257,15 @@ u8 mt7996_sta_flow_tid(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 	if (!conf || !conf->enable_beacon)
 		return tid;
 
+	/*
+	 * A client that associates while the 5 GHz link is in CAC can get
+	 * 2.4 GHz as its secondary link, a fraction of a 5/6 GHz link's rate:
+	 * flows moved there would only slow down.
+	 */
+	if (!conf->chanreq.oper.chan ||
+	    conf->chanreq.oper.chan->band == NL80211_BAND_2GHZ)
+		return tid;
+
 	return mt7996_tid_sibling(tid);
 }
 

@@ -1112,10 +1112,21 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 		 * 802.11 frame carries its TID in the QoS header.
 		 */
 		if (is_8023 && vif) {
-			tid = mt7996_sta_flow_tid(dev, vif, msta, tid,
-						  skb_get_hash(skb));
-			skb->priority = (skb->priority &
-					 ~IEEE80211_QOS_CTL_TID_MASK) | tid;
+			u8 flow_tid = mt7996_sta_flow_tid(dev, vif, msta, tid,
+							  skb_get_hash(skb));
+
+			/*
+			 * mac80211 queued the frame on the old TID, so it does
+			 * not see traffic on the new one and its BA session
+			 * timer would tear the session down: refresh it.
+			 */
+			if (flow_tid != tid) {
+				tid = flow_tid;
+				skb->priority = (skb->priority &
+						 ~IEEE80211_QOS_CTL_TID_MASK) |
+						tid;
+				ieee80211_refresh_tx_agg_session_timer(sta, tid);
+			}
 		}
 
 		link_id = (tid % 2) ? msta->seclink_id : msta->deflink_id;
