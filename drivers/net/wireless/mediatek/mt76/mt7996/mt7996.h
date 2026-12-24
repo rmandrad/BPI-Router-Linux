@@ -270,6 +270,8 @@ struct mt7996_sta_link {
 
 	u64 tx_bytes_last;
 	u64 tx_bytes_base;
+	u32 tx_packets_last;
+	u32 tx_packets_base;
 
 	unsigned long changed;
 

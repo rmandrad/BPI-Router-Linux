@@ -2490,8 +2490,11 @@ mt7996_mac_sta_links_stats_reset(struct mt7996_dev *dev,
 		struct mt7996_sta_link *msta_link;
 
 		msta_link = mt7996_sta_link_protected(dev, msta, link_id);
-		if (msta_link)
-			msta_link->tx_bytes_base = msta_link->tx_bytes_last;
+		if (!msta_link)
+			continue;
+
+		msta_link->tx_bytes_base = msta_link->tx_bytes_last;
+		msta_link->tx_packets_base = msta_link->tx_packets_last;
 	}
 }
 
@@ -3139,6 +3142,7 @@ static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 				       struct ieee80211_link_sta *link_sta,
 				       struct link_station_info *link_sinfo)
 {
+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
 	struct mt7996_sta *msta = (struct mt7996_sta *)link_sta->sta->drv_priv;
 	struct mt7996_sta_link *msta_link;
 
@@ -3155,6 +3159,15 @@ static void mt7996_link_sta_statistics(struct ieee80211_hw *hw,
 	link_sinfo->tx_bytes = msta_link->tx_bytes_last -
 			       msta_link->tx_bytes_base;
 	link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
+
+	/* mac80211 does not see the frames that WED offloads */
+	if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
+		msta_link->tx_packets_last =
+			READ_ONCE(msta_link->wcid.stats.tx_packets);
+		link_sinfo->tx_packets = msta_link->tx_packets_last -
+					 msta_link->tx_packets_base;
+		link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
+	}
 
 	if (link_sta->link_id == msta->deflink_id) {
 		msta->tx_failed_last = atomic_read(&msta->tx_failed);
