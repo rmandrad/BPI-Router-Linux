@@ -86,6 +86,9 @@
  * @max:		Highest CTLE value
  * @is_poor:		The last sample was poor
  * @logged:		A poor signal was logged, but not yet its end
+ * @rx_lost:		Number of link drops because the RX link was lost
+ * @rx_blips:		Those where the RX link was back on an immediate re-read
+ * @bad_word:		Number of link drops because of an invalid in-band word
  */
 struct mtk_usxgmii_signal {
 	spinlock_t			lock;
@@ -98,6 +101,9 @@ struct mtk_usxgmii_signal {
 	unsigned int			max;
 	bool				is_poor;
 	bool				logged;
+	unsigned int			rx_lost;
+	unsigned int			rx_blips;
+	unsigned int			bad_word;
 };
 
 /* struct mtk_usxgmii_pcs - This structure holds each usxgmii PCS
@@ -110,6 +116,7 @@ struct mtk_usxgmii_signal {
  *			rx-polarity / tx-polarity properties
  * @interface:		Currently selected interface mode
  * @neg_mode:		Currently used phylink neg_mode
+ * @link_up:		The link was up and no drop was logged since
  * @signal:		RX signal statistics, USXGMII mode only
  * @node:		List node
  */
@@ -123,6 +130,7 @@ struct mtk_usxgmii_pcs {
 	struct fwnode_handle		*fwnode;
 	phy_interface_t			interface;
 	unsigned int			neg_mode;
+	bool				link_up;
 	struct mtk_usxgmii_signal	signal;
 	struct list_head		node;
 };
@@ -339,19 +347,83 @@ static void mtk_usxgmii_pcs_get_fixed_speed(struct mtk_usxgmii_pcs *mpcs,
 	state->duplex = DUPLEX_FULL;
 }
 
-static void mtk_usxgmii_pcs_get_an_state(struct mtk_usxgmii_pcs *mpcs,
-					 struct phylink_link_state *state)
+static u32 mtk_usxgmii_pcs_rx_status(struct mtk_usxgmii_pcs *mpcs)
 {
-	u16 lpa;
+	/* Refresh USXGMII link status by toggling RG_PCS_RX_STATUS_UPDATE */
+	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE,
+		RG_PCS_RX_STATUS_UPDATE);
+	ndelay(1020);
+	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE, 0);
+	ndelay(1020);
 
+	return mtk_r32(mpcs, RG_PCS_RX_STATUS0);
+}
+
+static u16 mtk_usxgmii_pcs_an_word(struct mtk_usxgmii_pcs *mpcs)
+{
 	/* Refresh LPA by toggling LPA_LATCH */
 	mtk_m32(mpcs, RG_PCS_AN_STS0, USXGMII_LPA_LATCH, USXGMII_LPA_LATCH);
 	ndelay(1020);
 	mtk_m32(mpcs, RG_PCS_AN_STS0, USXGMII_LPA_LATCH, 0);
 	ndelay(1020);
-	lpa = FIELD_GET(USXGMII_LPA, mtk_r32(mpcs, RG_PCS_AN_STS0));
+
+	return FIELD_GET(USXGMII_LPA, mtk_r32(mpcs, RG_PCS_AN_STS0));
+}
+
+/* Log why a link that was up is reported down. This has to run before the
+ * PCS is configured again, which resets it and clears the evidence. Only the
+ * first loss after a link up is logged, so this is one line per link drop.
+ */
+static void mtk_usxgmii_log_rx_lost(struct mtk_usxgmii_pcs *mpcs, u32 status)
+{
+	struct mtk_usxgmii_signal *sig = &mpcs->signal;
+	u32 again;
+	bool blip;
+
+	if (!mpcs->link_up)
+		return;
+	mpcs->link_up = false;
+
+	/* Tell a single bad reading from a link that is really lost */
+	again = mtk_usxgmii_pcs_rx_status(mpcs);
+	blip = again & RG_PCS_RX_LINK_STATUS;
+
+	spin_lock(&sig->lock);
+	sig->rx_lost++;
+	if (blip)
+		sig->rx_blips++;
+	spin_unlock(&sig->lock);
+
+	dev_info(mpcs->dev,
+		 "link drop: RX link lost%s (status %08x, re-read %08x, in-band word %04x, CTLE %u)\n",
+		 blip ? ", but back on re-read" : "", status, again,
+		 mtk_usxgmii_pcs_an_word(mpcs),
+		 mtk_xfi_tphy_get_ctle(mpcs->xfi_tphy));
+}
+
+static void mtk_usxgmii_log_bad_word(struct mtk_usxgmii_pcs *mpcs, u16 lpa)
+{
+	struct mtk_usxgmii_signal *sig = &mpcs->signal;
+
+	if (!mpcs->link_up)
+		return;
+	mpcs->link_up = false;
+
+	spin_lock(&sig->lock);
+	sig->bad_word++;
+	spin_unlock(&sig->lock);
+
+	dev_info(mpcs->dev, "link drop: invalid in-band word %04x\n", lpa);
+}
+
+static void mtk_usxgmii_pcs_get_an_state(struct mtk_usxgmii_pcs *mpcs,
+					 struct phylink_link_state *state)
+{
+	u16 lpa = mtk_usxgmii_pcs_an_word(mpcs);
 
 	phylink_decode_usxgmii_word(state, lpa);
+	if (!state->link)
+		mtk_usxgmii_log_bad_word(mpcs, lpa);
 }
 
 /* Only observe the signal, never act on it. phylink polls the state of an
@@ -415,6 +487,8 @@ static int mtk_usxgmii_signal_show(struct seq_file *s, void *unused)
 	if (sig->poor)
 		seq_printf(s, "last poor sample: %lld s ago\n",
 			   ktime_get_boottime_seconds() - sig->last_poor);
+	seq_printf(s, "link drops: %u RX link lost (%u back on re-read), %u invalid in-band word\n",
+		   sig->rx_lost, sig->rx_blips, sig->bad_word);
 
 	spin_unlock(&sig->lock);
 
@@ -432,20 +506,13 @@ static void mtk_usxgmii_pcs_get_state(struct phylink_pcs *pcs,
 				      struct phylink_link_state *state)
 {
 	struct mtk_usxgmii_pcs *mpcs = pcs_to_mtk_usxgmii_pcs(pcs);
+	u32 status = mtk_usxgmii_pcs_rx_status(mpcs);
 
-	/* Refresh USXGMII link status by toggling RG_PCS_AN_STATUS_UPDATE */
-	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE,
-		RG_PCS_RX_STATUS_UPDATE);
-	ndelay(1020);
-	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE, 0);
-	ndelay(1020);
-
-	/* Read USXGMII link status */
-	state->link = FIELD_GET(RG_PCS_RX_LINK_STATUS,
-				mtk_r32(mpcs, RG_PCS_RX_STATUS0));
+	state->link = FIELD_GET(RG_PCS_RX_LINK_STATUS, status);
 
 	/* Continuously repeat re-configuration sequence until link comes up */
 	if (!state->link) {
+		mtk_usxgmii_log_rx_lost(mpcs, status);
 		mtk_usxgmii_pcs_config(pcs, mpcs->neg_mode,
 				       state->interface, NULL, false);
 		return;
@@ -467,34 +534,18 @@ static void mtk_usxgmii_pcs_restart_an(struct phylink_pcs *pcs)
 	mtk_m32(mpcs, RG_PCS_AN_CTRL0, USXGMII_AN_RESTART, USXGMII_AN_RESTART);
 }
 
-static int mtk_usxgmii_pcs_link_status(struct mtk_usxgmii_pcs *mpcs)
-{
-	int status;
-
-	/* Refresh USXGMII link status by toggling RG_PCS_RX_STATUS_UPDATE */
-	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE,
-		RG_PCS_RX_STATUS_UPDATE);
-	ndelay(1020);
-	mtk_m32(mpcs, RG_PCS_RX_STATUS0, RG_PCS_RX_STATUS_UPDATE, 0);
-	ndelay(1020);
-
-	/* Read USXGMII link status */
-	status = FIELD_GET(RG_PCS_RX_LINK_STATUS,
-			   mtk_r32(mpcs, RG_PCS_RX_STATUS0));
-
-	return status;
-}
-
 static void mtk_usxgmii_pcs_link_up(struct phylink_pcs *pcs, unsigned int neg_mode,
 				    phy_interface_t interface,
 				    int speed, int duplex)
 {
 	struct mtk_usxgmii_pcs *mpcs = pcs_to_mtk_usxgmii_pcs(pcs);
 
+	mpcs->link_up = true;
+
 	/* Reconfiguring USXGMII to ensure the quality of the RX signal
 	 * after the line side link up.
 	 */
-	if (mtk_usxgmii_pcs_link_status(mpcs) &&
+	if ((mtk_usxgmii_pcs_rx_status(mpcs) & RG_PCS_RX_LINK_STATUS) &&
 	    mtk_xfi_tphy_valid_ctle(mpcs->xfi_tphy))
 		return;
 
@@ -516,6 +567,7 @@ static void mtk_usxgmii_pcs_disable(struct phylink_pcs *pcs)
 
 	mpcs->interface = PHY_INTERFACE_MODE_NA;
 	mpcs->neg_mode = -1;
+	mpcs->link_up = false;
 
 	phy_power_off(mpcs->xfi_tphy);
 }

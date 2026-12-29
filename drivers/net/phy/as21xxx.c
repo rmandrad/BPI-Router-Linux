@@ -1333,6 +1333,14 @@ static int as21xxx_read_status(struct phy_device *phydev)
 
 	as21xxx_link_wd(phydev);
 
+	/* The registers are those the link watchdog just saved, if it is on */
+	if (old_link && !phydev->link) {
+		struct as21xxx_priv *priv = phydev->priv;
+
+		phydev_info(phydev, "link drop: copper link lost: %s\n",
+			    priv->wd_down ? priv->wd_at_drop : "not saved");
+	}
+
 	/* Refresh master/slave cfg/state on every poll, before the
 	 * early return below: the firmware rewrites MDIO_AN_10GBT_CTRL
 	 * on its own autonegotiation events, so a value cached at the
