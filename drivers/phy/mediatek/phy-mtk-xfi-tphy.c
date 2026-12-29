@@ -77,16 +77,29 @@ struct mtk_xfi_tphy {
  * mtk_xfi_tphy_get_ctle() - Read the current RX equaliser (CTLE) value.
  * @phy: Phy instance, which must be powered on.
  *
+ * The value is read through a debug mux, and selecting it overwrites two
+ * configuration registers. Restore them, so that reading the value does not
+ * change the setup of the lane.
+ *
  * Return: the CTLE value, 0 to 31.
  */
 unsigned int mtk_xfi_tphy_get_ctle(struct phy *phy)
 {
 	struct mtk_xfi_tphy *xfi_tphy = phy_get_drvdata(phy);
+	u32 val, glb_00, glb_10;
+
+	glb_00 = readl(xfi_tphy->base + 0x00);
+	glb_10 = readl(xfi_tphy->base + 0x10);
 
 	writel(0x00000404, xfi_tphy->base + 0x00);
 	writel(0x00d600d5, xfi_tphy->base + 0x10);
 
-	return FIELD_GET(GENMASK(12, 8), readl(xfi_tphy->base + 0xd0));
+	val = readl(xfi_tphy->base + 0xd0);
+
+	writel(glb_10, xfi_tphy->base + 0x10);
+	writel(glb_00, xfi_tphy->base + 0x00);
+
+	return FIELD_GET(GENMASK(12, 8), val);
 }
 
 bool mtk_xfi_tphy_valid_ctle(struct phy *phy)
