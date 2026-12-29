@@ -655,13 +655,17 @@ static int aeon_ipc_get_fw_version(struct phy_device *phydev)
 
 static int aeon_dpc_ra_enable(struct phy_device *phydev)
 {
+	u16 ret_data[AEON_IPC_DATA_NUM_REGISTERS];
 	u16 data[2];
+	int ret;
 
 	data[0] = IPC_CFG_PARAM_DIRECT;
 	data[1] = IPC_CFG_PARAM_DIRECT_DPC_RA;
 
-	return aeon_ipc_send_msg(phydev, IPC_CMD_CFG_PARAM, data,
-				 sizeof(data), NULL);
+	ret = aeon_ipc_send_msg(phydev, IPC_CMD_CFG_PARAM, data,
+				sizeof(data), ret_data);
+
+	return ret < 0 ? ret : 0;
 }
 
 /* Deployment knob for pinning the 10GBASE-T timing-master role from
