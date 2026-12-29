@@ -4578,6 +4578,66 @@ static void mtk_hw_warm_reset(struct mtk_eth *eth)
 			val, rst_mask);
 }
 
+/* Runs on every monitor pass so that the previous samples are always the ones
+ * taken one MTK_DMA_MONITOR_TIMEOUT ago.
+ */
+static bool mtk_hw_check_tdma_hang(struct mtk_eth *eth)
+{
+	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
+	u32 glo_cfg, fsm, fsm_tx, fsm_rx, ipq10, opq10, rx_didx = 0;
+	bool ret = false;
+	int i;
+
+	if (!mtk_is_netsys_v3_or_greater(eth))
+		return false;
+
+	glo_cfg = mtk_r32(eth, MTK_TDMA_GLO_CFG);
+	fsm = mtk_r32(eth, MTK_FE_CDM6_FSM);
+	fsm_tx = fsm & MTK_CDM6_FSM_TX;
+	fsm_rx = fsm & MTK_CDM6_FSM_RX;
+
+	/* each PSE queue status register covers two ports */
+	ipq10 = mtk_r32(eth, reg_map->pse_iq_sta + PSE_TDMA_PORT / 2 * 4) &
+		MTK_PSE_TDMA_QUEUE;
+	opq10 = mtk_r32(eth, reg_map->pse_oq_sta + PSE_TDMA_PORT / 2 * 4) &
+		MTK_PSE_TDMA_QUEUE;
+
+	for (i = 0; i < 4; i++)
+		rx_didx |= (mtk_r32(eth, MTK_TDMA_RX_DRX_IDX(i)) & 0xff) <<
+			   (8 * i);
+
+	/* busy with packets queued, but no progress since the last pass */
+	if (ipq10 && fsm_tx && (glo_cfg & MTK_TX_DMA_BUSY) &&
+	    fsm_tx == (eth->reset.pre_fsm & MTK_CDM6_FSM_TX) &&
+	    ipq10 == eth->reset.pre_ipq10) {
+		if (++eth->reset.tdma_tx_hang_count > 2) {
+			eth->reset.tdma_tx_hang_count = 0;
+			ret = true;
+		}
+	} else {
+		eth->reset.tdma_tx_hang_count = 0;
+	}
+
+	if (opq10 && fsm_rx && (glo_cfg & MTK_RX_DMA_BUSY) &&
+	    fsm_rx == (eth->reset.pre_fsm & MTK_CDM6_FSM_RX) &&
+	    opq10 == eth->reset.pre_opq10 &&
+	    rx_didx == eth->reset.pre_rx_didx) {
+		if (++eth->reset.tdma_rx_hang_count > 2) {
+			eth->reset.tdma_rx_hang_count = 0;
+			ret = true;
+		}
+	} else {
+		eth->reset.tdma_rx_hang_count = 0;
+	}
+
+	eth->reset.pre_fsm = fsm;
+	eth->reset.pre_ipq10 = ipq10;
+	eth->reset.pre_opq10 = opq10;
+	eth->reset.pre_rx_didx = rx_didx;
+
+	return ret;
+}
+
 static bool mtk_hw_check_dma_hang(struct mtk_eth *eth)
 {
 	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
@@ -4585,14 +4645,14 @@ static bool mtk_hw_check_dma_hang(struct mtk_eth *eth)
 	bool oq_hang, cdm1_busy, adma_busy;
 	bool wtx_busy, cdm_full, oq_free;
 	u32 wdidx, val, gdm1_fc, gdm2_fc, gdm3_fc;
-	u32 tdma_glo_cfg, cur_fsm, ipq10;
-	bool rx_busy, tx_busy, cur_fsm_tx, cur_fsm_rx;
-
 	bool qfsm_hang, qfwd_hang;
-	bool ret = false;
+	bool ret;
 
 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SOC_MT7628))
 		return false;
+
+	/* TDMA sanity checks */
+	ret = mtk_hw_check_tdma_hang(eth);
 
 	/* WDMA sanity checks */
 	wdidx = mtk_r32(eth, reg_map->wdma_base[0] + 0xc);
@@ -4657,47 +4717,12 @@ static bool mtk_hw_check_dma_hang(struct mtk_eth *eth)
 		goto out;
 	}
 
-	if (mtk_is_netsys_v3_or_greater(eth)) {
-		ipq10 = mtk_r32(eth, reg_map->pse_iq_sta + 24) & GENMASK(23, 0);
-		cur_fsm = mtk_r32(eth, MTK_FE_CDM6_FSM);
-		tdma_glo_cfg = mtk_r32(eth, MTK_TDMA_GLO_CFG);
-		cur_fsm_rx = !(cur_fsm & GENMASK(27, 16));
-		cur_fsm_tx = !(cur_fsm & GENMASK(24, 0));
-		tx_busy = !(tdma_glo_cfg & BIT(1));
-		rx_busy = !(tdma_glo_cfg & BIT(3));
-
-		if (ipq10 && cur_fsm_tx && tx_busy &&
-		    cur_fsm_tx == !!(eth->reset.pre_fsm  & GENMASK(24, 0)) &&
-		    ipq10 == eth->reset.pre_ipq10) {
-			if (++eth->reset.tdma_tx_hang_count > 2) {
-				eth->reset.tdma_tx_hang_count = 0;
-				ret = true;
-			}
-			goto out;
-		}
-
-		if (cur_fsm_rx && rx_busy &&
-		    cur_fsm_rx == (eth->reset.pre_fsm & GENMASK(27, 16))) {
-			if (++eth->reset.tdma_rx_hang_count > 2) {
-				eth->reset.tdma_rx_hang_count = 0;
-				ret = true;
-			}
-			goto out;
-		}
-	}
-
 	eth->reset.wdma_hang_count = 0;
 	eth->reset.qdma_hang_count = 0;
 	eth->reset.adma_hang_count = 0;
-	eth->reset.tdma_tx_hang_count = 0;
-	eth->reset.tdma_rx_hang_count = 0;
 out:
 	eth->reset.wdidx = wdidx;
 
-	if (mtk_is_netsys_v3_or_greater(eth)) {
-		eth->reset.pre_fsm = cur_fsm;
-		eth->reset.pre_ipq10 = ipq10;
-	}
 	return ret;
 }
 

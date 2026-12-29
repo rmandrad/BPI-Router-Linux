@@ -505,6 +505,8 @@
 #define RX_DMA_VTAG_V2		BIT(0)
 #define RX_DMA_L4_VALID_V2	BIT(2)
 
+/* TDMA registers */
+#define MTK_TDMA_RX_DRX_IDX(x)	(0x610c + (x) * 0x10)
 #define MTK_TDMA_GLO_CFG	0x6204
 
 /* PDMA V2 descriptor rxd6 */
@@ -768,12 +770,15 @@
 
 /* Debug Purpose Register */
 #define MTK_PSE_FQFC_CFG	0x100
+#define MTK_PSE_TDMA_QUEUE	GENMASK(11, 0)
 #define MTK_FE_CDM1_FSM		0x220
 #define MTK_FE_CDM2_FSM		0x224
 #define MTK_FE_CDM3_FSM		0x238
 #define MTK_FE_CDM4_FSM		0x298
 #define MTK_FE_CDM5_FSM		0x318
 #define MTK_FE_CDM6_FSM		0x328
+#define MTK_CDM6_FSM_RX		GENMASK(27, 16)
+#define MTK_CDM6_FSM_TX		GENMASK(12, 0)
 #define MTK_FE_GDM1_FSM		0x228
 #define MTK_FE_GDM2_FSM		0x22C
 #define MTK_FE_GDM3_FSM		0x23C
@@ -1615,7 +1620,9 @@ struct mtk_eth {
 		u8 adma_hang_count;
 		u8 tdma_rx_hang_count;
 		u8 tdma_tx_hang_count;
+		u32 pre_rx_didx;
 		u32 pre_ipq10;
+		u32 pre_opq10;
 		u32 pre_fsm;
 	} reset;
 };
