@@ -18,6 +18,7 @@
 #include <linux/reset.h>
 #include <linux/phy.h>
 #include <linux/phy/phy.h>
+#include <linux/phy/phy-mtk-xfi-tphy.h>
 
 #include "phy-mtk-io.h"
 
@@ -72,23 +73,25 @@ struct mtk_xfi_tphy {
 	bool			da_war;
 };
 
-bool mtk_xfi_tphy_valid_ctle(struct phy *phy);
-
-bool mtk_xfi_tphy_valid_ctle(struct phy *phy)
+/**
+ * mtk_xfi_tphy_get_ctle() - Read the current RX equaliser (CTLE) value.
+ * @phy: Phy instance, which must be powered on.
+ *
+ * Return: the CTLE value, 0 to 31.
+ */
+unsigned int mtk_xfi_tphy_get_ctle(struct phy *phy)
 {
 	struct mtk_xfi_tphy *xfi_tphy = phy_get_drvdata(phy);
-	unsigned int val, ctle;
 
 	writel(0x00000404, xfi_tphy->base + 0x00);
 	writel(0x00d600d5, xfi_tphy->base + 0x10);
 
-	val = readl(xfi_tphy->base + 0xd0);
+	return FIELD_GET(GENMASK(12, 8), readl(xfi_tphy->base + 0xd0));
+}
 
-	ctle = FIELD_GET(GENMASK(12, 8), val);
-	if (ctle > 10)
-	       return false;
-
-	return true;
+bool mtk_xfi_tphy_valid_ctle(struct phy *phy)
+{
+	return mtk_xfi_tphy_get_ctle(phy) <= MTK_XFI_TPHY_CTLE_MAX;
 }
 
 /**

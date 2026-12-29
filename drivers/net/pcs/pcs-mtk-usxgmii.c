@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/debugfs.h>
 #include <linux/io.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mdio.h>
@@ -16,9 +17,13 @@
 #include <linux/pcs/pcs-provider.h>
 #include <linux/phy/phy-common-props.h>
 #include <linux/phy/phy.h>
+#include <linux/phy/phy-mtk-xfi-tphy.h>
 #include <linux/phylink.h>
 #include <linux/platform_device.h>
 #include <linux/rtnetlink.h>
+#include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <linux/timekeeping.h>
 
 /* USXGMII subsystem config registers */
 /* Register to control speed */
@@ -67,6 +72,34 @@
 #define RG_PCS_RX_STATUS_UPDATE			BIT(16)
 #define RG_PCS_RX_LINK_STATUS			BIT(2)
 
+/* Log at most one pair of signal messages in this many seconds */
+#define MTK_USXGMII_SIGNAL_LOG_INTERVAL		60
+
+/* struct mtk_usxgmii_signal - RX signal statistics of a USXGMII link
+ * @lock:		Protects this structure
+ * @samples:		Number of samples taken while the link was up
+ * @poor:		Number of samples above MTK_XFI_TPHY_CTLE_MAX
+ * @last_poor:		Uptime in seconds of the last poor sample
+ * @last_log:		Uptime in seconds of the last poor signal message
+ * @cur:		Last CTLE value
+ * @min:		Lowest CTLE value
+ * @max:		Highest CTLE value
+ * @is_poor:		The last sample was poor
+ * @logged:		A poor signal was logged, but not yet its end
+ */
+struct mtk_usxgmii_signal {
+	spinlock_t			lock;
+	u64				samples;
+	u64				poor;
+	time64_t			last_poor;
+	time64_t			last_log;
+	unsigned int			cur;
+	unsigned int			min;
+	unsigned int			max;
+	bool				is_poor;
+	bool				logged;
+};
+
 /* struct mtk_usxgmii_pcs - This structure holds each usxgmii PCS
  * @pcs:		Phylink PCS structure
  * @dev:		Pointer to device structure
@@ -77,6 +110,7 @@
  *			rx-polarity / tx-polarity properties
  * @interface:		Currently selected interface mode
  * @neg_mode:		Currently used phylink neg_mode
+ * @signal:		RX signal statistics, USXGMII mode only
  * @node:		List node
  */
 struct mtk_usxgmii_pcs {
@@ -89,6 +123,7 @@ struct mtk_usxgmii_pcs {
 	struct fwnode_handle		*fwnode;
 	phy_interface_t			interface;
 	unsigned int			neg_mode;
+	struct mtk_usxgmii_signal	signal;
 	struct list_head		node;
 };
 
@@ -319,6 +354,79 @@ static void mtk_usxgmii_pcs_get_an_state(struct mtk_usxgmii_pcs *mpcs,
 	phylink_decode_usxgmii_word(state, lpa);
 }
 
+/* Only observe the signal, never act on it. phylink polls the state of an
+ * in-band link once a second, so this needs no timer of its own.
+ */
+static void mtk_usxgmii_signal_sample(struct mtk_usxgmii_pcs *mpcs)
+{
+	unsigned int ctle = mtk_xfi_tphy_get_ctle(mpcs->xfi_tphy);
+	struct mtk_usxgmii_signal *sig = &mpcs->signal;
+	time64_t now = ktime_get_boottime_seconds();
+	bool is_poor = ctle > MTK_XFI_TPHY_CTLE_MAX;
+	bool log = false;
+
+	spin_lock(&sig->lock);
+
+	sig->min = sig->samples ? min(sig->min, ctle) : ctle;
+	sig->max = max(sig->max, ctle);
+	sig->cur = ctle;
+	sig->samples++;
+
+	if (is_poor) {
+		sig->poor++;
+		sig->last_poor = now;
+	}
+
+	if (is_poor && !sig->is_poor) {
+		log = !sig->last_log ||
+		      now - sig->last_log >= MTK_USXGMII_SIGNAL_LOG_INTERVAL;
+		if (log) {
+			sig->last_log = now;
+			sig->logged = true;
+		}
+	} else if (!is_poor && sig->logged) {
+		sig->logged = false;
+		log = true;
+	}
+	sig->is_poor = is_poor;
+
+	spin_unlock(&sig->lock);
+
+	if (log)
+		dev_info(mpcs->dev, "RX signal %s (CTLE %u, limit %u)\n",
+			 is_poor ? "poor" : "good again", ctle,
+			 MTK_XFI_TPHY_CTLE_MAX);
+}
+
+static int mtk_usxgmii_signal_show(struct seq_file *s, void *unused)
+{
+	struct mtk_usxgmii_pcs *mpcs = s->private;
+	struct mtk_usxgmii_signal *sig = &mpcs->signal;
+
+	spin_lock(&sig->lock);
+
+	seq_printf(s, "samples: %llu\n", sig->samples);
+	if (sig->samples) {
+		seq_printf(s, "ctle: %u (min %u, max %u, limit %u)\n",
+			   sig->cur, sig->min, sig->max,
+			   MTK_XFI_TPHY_CTLE_MAX);
+		seq_printf(s, "poor samples: %llu\n", sig->poor);
+	}
+	if (sig->poor)
+		seq_printf(s, "last poor sample: %lld s ago\n",
+			   ktime_get_boottime_seconds() - sig->last_poor);
+
+	spin_unlock(&sig->lock);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_usxgmii_signal);
+
+static void mtk_usxgmii_debugfs_remove(void *dir)
+{
+	debugfs_remove_recursive(dir);
+}
+
 static void mtk_usxgmii_pcs_get_state(struct phylink_pcs *pcs,
 				      unsigned int neg_mode,
 				      struct phylink_link_state *state)
@@ -343,6 +451,9 @@ static void mtk_usxgmii_pcs_get_state(struct phylink_pcs *pcs,
 		return;
 	}
 
+	if (mpcs->interface == PHY_INTERFACE_MODE_USXGMII)
+		mtk_usxgmii_signal_sample(mpcs);
+
 	if (FIELD_GET(USXGMII_AN_ENABLE, mtk_r32(mpcs, RG_PCS_AN_CTRL0)))
 		mtk_usxgmii_pcs_get_an_state(mpcs, state);
 	else
@@ -355,8 +466,6 @@ static void mtk_usxgmii_pcs_restart_an(struct phylink_pcs *pcs)
 
 	mtk_m32(mpcs, RG_PCS_AN_CTRL0, USXGMII_AN_RESTART, USXGMII_AN_RESTART);
 }
-
-extern bool mtk_xfi_tphy_valid_ctle(struct phy *phy);
 
 static int mtk_usxgmii_pcs_link_status(struct mtk_usxgmii_pcs *mpcs)
 {
@@ -442,6 +551,8 @@ static int mtk_usxgmii_probe(struct platform_device *pdev)
 	struct fwnode_pcs_provider *pcs_provider;
 	struct device *dev = &pdev->dev;
 	struct mtk_usxgmii_pcs *mpcs;
+	struct dentry *dir;
+	int ret;
 
 	mpcs = devm_kzalloc(dev, sizeof(*mpcs), GFP_KERNEL);
 	if (!mpcs)
@@ -457,6 +568,7 @@ static int mtk_usxgmii_probe(struct platform_device *pdev)
 	mpcs->interface = PHY_INTERFACE_MODE_NA;
 	mpcs->neg_mode = -1;
 	mpcs->fwnode = fwnode_handle_get(dev_fwnode(dev));
+	spin_lock_init(&mpcs->signal.lock);
 
 	__set_bit(PHY_INTERFACE_MODE_5GBASER, mpcs->pcs.supported_interfaces);
 	__set_bit(PHY_INTERFACE_MODE_10GBASER, mpcs->pcs.supported_interfaces);
@@ -477,6 +589,13 @@ static int mtk_usxgmii_probe(struct platform_device *pdev)
 	reset_control_deassert(mpcs->reset);
 
 	platform_set_drvdata(pdev, mpcs);
+
+	dir = debugfs_create_dir(dev_name(dev), NULL);
+	ret = devm_add_action_or_reset(dev, mtk_usxgmii_debugfs_remove, dir);
+	if (ret)
+		return ret;
+	debugfs_create_file("signal", 0444, dir, mpcs,
+			    &mtk_usxgmii_signal_fops);
 
 	pcs_provider = devm_fwnode_pcs_add_provider(dev, dev_fwnode(dev), fwnode_pcs_simple_xlate, &mpcs->pcs);
 	if (IS_ERR(pcs_provider))
