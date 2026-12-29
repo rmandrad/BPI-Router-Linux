@@ -706,6 +706,12 @@
 };
 
 &watchdog {
+	/*
+	 * With the bark interrupt the driver splits the timeout into two equal
+	 * stages, so the first one expires just as userspace, which refreshes
+	 * every timeout / 2, is due to ping. Use a single full-length stage.
+	 */
+	/delete-property/ interrupts;
 	status = "okay";
 };
 
