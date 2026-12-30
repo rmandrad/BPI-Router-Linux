@@ -221,13 +221,13 @@ mt7996_thermal_set_cur_throttle_state(struct thermal_cooling_device *cdev,
 	/* cooling_device convention: 0 = no cooling, more = more cooling
 	 * mcu convention: 1 = max cooling, more = less cooling
 	 */
+	mutex_lock(&phy->dev->mt76.mutex);
 	ret = mt7996_mcu_set_thermal_throttling(phy, throttling);
-	if (ret)
-		return ret;
+	if (!ret)
+		phy->cdev_state = state;
+	mutex_unlock(&phy->dev->mt76.mutex);
 
-	phy->cdev_state = state;
-
-	return 0;
+	return ret;
 }
 
 static const struct thermal_cooling_device_ops mt7996_thermal_ops = {
